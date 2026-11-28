@@ -67,10 +67,6 @@ public:
 	size_t ExtraCount() const { return extraCount; }
 	//Drops the plants of the chunks (not the extra set): the partial map shown without its details
 	void ForgetChunks();
-	//Settings and statistics, in the Vegetation tab
-	void ImGuiDraw();
-	//How the plants are drawn (detail distances, impostors) and what was drawn; part of ImGuiDraw, also for the extra set alone (Imported map)
-	void ImGuiViewSettings();
 	//World units of one metre of the models and of the distances (TerrainGen: vegetation::unitsPerMetre; a map of real pixels:
 	//TerrainView::worldUnitsPerTexel / pixel size). Culling and levels of detail only; the chunks are placed at vegetation::unitsPerMetre
 	void SetUnitsPerMetre(float units) { unitsPerMetre = units; }
@@ -112,6 +108,10 @@ public:
 	static constexpr int maxPlacingJobs = 8;
 
 private:
+	//Settings and statistics in the Vegetation tab (RenderPanels::VegetationSettings), and how the plants are drawn (detail distances,
+	//impostors) and what was drawn (RenderPanels::VegetationViewSettings, also for the extra set alone in Imported map)
+	friend struct RenderPanels;
+
 	//Fills the draw commands and instances of the plants in the frustum of viewProjection (world space after modelScale), levels of detail by
 	//the distance from eye (before modelScale) times lodScale; smallRange > 0 = metres up to which layers other than trees are drawn;
 	//stats = copy the counts for the statistics. false = nothing in view

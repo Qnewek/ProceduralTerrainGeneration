@@ -61,8 +61,14 @@ jobs:
       - name: Unit tests
         run: ctest --preset ${{ matrix.preset }}
 
-      # Generation runs only in compute shaders and the runners have no GPU: --gpu-check runs on Mesa llvmpipe (OpenGL 4.5 on the CPU),
-      # its opengl32.dll next to a copy of the exe (the build folder stays on the system OpenGL). Release only: Debug would take far longer
+      # Installed layout: the programs with res/ next to them
+      - name: Install
+        if: matrix.preset == 'x64-release'
+        run: cmake --install out/build/x64-release --prefix install
+
+      # Generation runs only in compute shaders and the runners have no GPU: ptg_gpu_check runs on Mesa llvmpipe (OpenGL 4.5 on the CPU),
+      # its opengl32.dll next to a copy of the exe (the build folder stays on the system OpenGL, so the ctest preset leaves out the
+      # tests labelled gpu). Release only: Debug would take far longer
       - name: Cache Mesa
         if: matrix.preset == 'x64-release'
         id: mesa-cache
@@ -99,8 +105,9 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           New-Item -ItemType Directory -Force gpu-check | Out-Null
-          Copy-Item out/build/x64-release/ProceduralTerrainGenerator.exe, .mesa/x64/opengl32.dll, .mesa/x64/libgallium_wgl.dll gpu-check/
-          ./gpu-check/ProceduralTerrainGenerator.exe --gpu-check --no-timings
+          Copy-Item out/build/x64-release/ptg_gpu_check.exe, .mesa/x64/opengl32.dll, .mesa/x64/libgallium_wgl.dll gpu-check/
+          # res/ is not next to the copy, so it is read from the sources (PTG_RESOURCE_DIR)
+          ./gpu-check/ptg_gpu_check.exe --no-timings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux-core-tests:

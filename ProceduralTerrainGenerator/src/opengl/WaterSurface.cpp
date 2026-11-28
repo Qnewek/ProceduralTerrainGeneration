@@ -3,7 +3,6 @@
 #include <iostream>
 
 #include "glm/gtc/matrix_transform.hpp"
-#include "imgui.h"
 
 #include "Camera.h"
 #include "ChunkWorld.h"
@@ -35,6 +34,16 @@ WaterSurface::~WaterSurface()
 	if (sceneDepth) {
 		glDeleteTextures(1, &sceneDepth);
 	}
+}
+
+void WaterSurface::ReleaseSceneCopy()
+{
+	if (sceneColor) {
+		glDeleteTextures(1, &sceneColor);
+		glDeleteTextures(1, &sceneDepth);
+	}
+	sceneColor = sceneDepth = 0;
+	sceneSize = glm::ivec2(0);
 }
 
 bool WaterSurface::ReloadShader()
@@ -203,22 +212,3 @@ void WaterSurface::DrawQuads(const std::vector<Quad>& list, Camera& camera, cons
 	}
 }
 
-void WaterSurface::ImGuiDraw()
-{
-	ImGui::SeparatorText("Water");
-	ImGui::Checkbox("Water surface", &enabled);
-	ImGui::SetItemTooltip("Sea surface at the water level of the terrain (3D and 2D map)");
-	if (!enabled) {
-		return;
-	}
-	ImGui::Checkbox("Reflections", &reflections);
-	ImGui::SetItemTooltip("Terrain and plants reflected in the water, traced through the image on screen;\n"
-		"what is off screen reflects the sky instead");
-	ImGui::SliderFloat("Clarity", &clarity, 0.5f, 20.0f, "%.1f m", ImGuiSliderFlags_Logarithmic);
-	ImGui::SetItemTooltip("Water along the view through which about a third of the ground under it still shows");
-	ImGui::SliderFloat("Waves", &waveStrength, 0.0f, 3.0f, "%.2f");
-	ImGui::SliderFloat("Refraction", &refraction, 0.0f, 3.0f, "%.2f");
-	ImGui::SetItemTooltip("How much the waves shift the ground seen under the water");
-	ImGui::ColorEdit3("Shallow water", &shallowColor.x);
-	ImGui::ColorEdit3("Deep water", &deepColor.x);
-}

@@ -15,7 +15,7 @@
 #include "CameraMath.h"
 #include "LightSource.h"
 #include "Grid.h"
-#include "utilities.h"
+#include "DisplayMode.h"
 
 class ShadowMap;
 

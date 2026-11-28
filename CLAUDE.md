@@ -19,26 +19,29 @@ Plan napraw i rozwoju: `docs/ROADMAP.md` (ID zadań `B*`, `A*`, `F*` są tam zde
   cmake --build --preset x64-release
   ```
   W VS: *Open Folder* na katalogu repo — VS czyta presety sam.
-- Targety: `ptg_vendor` (`stb_image` impl., bez ostrzeżeń), `ptg_core` (`terrainGeneration/`: configi, presety,
-  pliki map, bez GL/ImGui — pod testy), `ProceduralTerrainGenerator` (exe). `/W4 /WX /permissive-` dla `ptg_core` i exe (GCC/Clang `-Wall -Wextra -Werror`);
-  nagłówki zależności są `SYSTEM` (`/external:W0`), więc ich ostrzeżenia nie przerywają buildu.
-- Shadery/tekstury czytane z `res/...` względem katalogu roboczego; jeśli go tam nie ma, `main` przechodzi do
-  `PTG_RESOURCE_DIR` (= `ProceduralTerrainGenerator/` w źródłach, wpisany przez CMake). Hot-reload działa na źródłach.
+- Targety: `ptg_vendor` (`stb_image` impl., bez ostrzeżeń), `ptg_core` (`INTERFACE` agregujący `ptg_config`, `ptg_gis`,
+  `ptg_hydrology`, `ptg_mesh`, `ptg_export`, `ptg_project` w `terrainGeneration/` — bez GL/ImGui, pod testy),
+  `ptg_platform` (`platform/ResourceDir.*`), `ptg_render` (`opengl/` + `scene/`, bez ImGui), `ProceduralTerrainGenerator` (exe),
+  `ptg_gpu_check` (exe), `ptg_veg_tools` (exe), `ptg_tests`. `/W4 /WX /permissive-` dla targetów własnych (GCC/Clang `-Wall -Wextra -Werror`);
+  nagłówki zależności są `SYSTEM` (`/external:W0`), więc ich ostrzeżenia nie przerywają buildu. Opcja `PTG_USE_PCH` (domyślnie `ON`) włącza precompiled headers.
+- Shadery/tekstury czytane z `res/`: `platform::EnterResourceDir` sprawdza kolejno katalog exe, katalog roboczy i
+  `PTG_RESOURCE_DIR` (= `ProceduralTerrainGenerator/` w źródłach, wpisany przez CMake). `cmake --install` kopiuje wszystkie 3 exe wraz z `res/`. Hot-reload działa na źródłach.
 - CI: `.github/workflows/build.yml` — Windows (`windows-2022` = VS 2022, jak lokalnie), oba presety, vcpkg na commicie z baseline
-  (cache binarek w `actions/cache`), testy jednostkowe, a w Release `--gpu-check --no-timings` na Mesa llvmpipe (programowy GL 4.5: `opengl32.dll` +
+  (cache binarek w `actions/cache`), testy jednostkowe, a w Release `cmake --install` oraz `ptg_gpu_check.exe --no-timings` na Mesa llvmpipe (programowy GL 4.5: `opengl32.dll` +
   `libgallium_wgl.dll` z mesa-dist-win obok kopii exe, wersja i SHA256 archiwum w `MESA_VERSION` / `MESA_SHA256` w workflow, cache w `actions/cache`),
   plus job `linux-core-tests` na `ubuntu-latest` (GCC `-Wall -Wextra -Werror` + ASan/UBSan dla `ptg_core`/`ptg_tests` oraz testy skryptów Pythona w `tools/`).
   Nie kładź tych DLL w `out/build` — aplikacja ruszy wtedy na CPU. Lokalnie llvmpipe: to samo w katalogu poza buildem, `GALLIUM_DRIVER=llvmpipe`.
-- Testy: `ctest --preset x64-release` (doctest, target `ptg_tests`, kod w `ProceduralTerrainGenerator/tests/`, `ptg_core` + nagłówki z `utility/`).
+- Testy: `ctest --preset x64-release` (doctest, target `ptg_tests`, kod w `ProceduralTerrainGenerator/tests/`, `ptg_core` + `ptg_platform` + `telemetry/`).
+  Presety `x64-*` pomijają testy z etykietą `gpu`; preset `x64-release-gpu` uruchamia `ptg_gpu_check --no-timings` i `ptg_veg_tools --vegetation-preview`.
   Szczegóły doctesta: `out\build\x64-release\ptg_tests.exe`. Mapy testowe są niekwadratowe. Znany błąd = test z `doctest::should_fail()`
   i ID z ROADMAP; po naprawie błędu test zacznie zgłaszać niepowodzenie, wtedy usuń oznaczenie.
-- **Test generacji: `out\build\x64-release\ProceduralTerrainGenerator.exe --gpu-check`** (ukryte okno, potrzebny GPU z OpenGL 4.5; uruchamiaj po każdej
-  zmianie shaderów generacji). Sprawdza: wartości skończone i w zakresie opcji (każda opcja, ridge, wyspy, metody terenu), determinizm i wpływ seeda,
+- **Test generacji: `out\build\x64-release\ptg_gpu_check.exe`** (ukryte okno, potrzebny GPU z OpenGL 4.5; uruchamiaj po każdej
+  zmianie shaderów generacji; narzędzia roślinności w `out\build\x64-release\ptg_veg_tools.exe`). Sprawdza: wartości skończone i w zakresie opcji (każda opcja, ridge, wyspy, metody terenu), determinizm i wpływ seeda,
   zagnieżdżone splajny (GPU = `nested::Evaluate`), zgodność id i kolorów biomów (też biomów Imported map, `mapbiomes:`), chunki i poziomy LOD bit w bit z pełną mapą, mapę pochodnych na mapach o znanych pochodnych, udział wody domyślnego świata
   (55–65%, ≥ 80% lądu w kontynentach), rzeki (obie metody: zakres, jeden przebieg = dwa, chunki), erozję (krople i rury), pędzle (GPU = `sculpt::Apply`); potem czasy GPU generacji i erozji.
-  Nowa opcja generacji = nowy przypadek w `CheckRanges` (`GpuHeightCheck.cpp`).
-- **Wielkość liter ścieżek = dokładnie taka jak w gicie** (`git ls-files`): `src/opengl`, `src/subSystems`,
-  `src/terrainGeneration`, `src/utility`, `src/vendor`, `res/shaders`, `res/textures`.
+  Nowa opcja generacji = nowy przypadek w `CheckRanges` (`tools/GpuHeightCheck.cpp`).
+- **Wielkość liter ścieżek = dokładnie taka jak w gicie** (`git ls-files`): `src/opengl`, `src/platform`, `src/scene`, `src/subSystems`,
+  `src/telemetry`, `src/terrainGeneration`, `src/tools`, `src/ui`, `src/vendor`, `res/shaders`, `res/textures`.
   Dotyczy kodu (`#include`, `"res/..."`), ścieżek w `CMakeLists.txt` i nazw katalogów na dysku.
   Windows i git (`core.ignorecase=true`) nie wyłapią rozjazdu — wyjdzie dopiero na Linuksie.
 - Nowy `.cpp` trzeba dopisać do odpowiedniego targetu w `CMakeLists.txt` (lista jawna, bez glob).
@@ -53,18 +56,22 @@ ProceduralTerrainGenerator/
   src/
     Application.cpp              main(): new TerrainGenApp → Initialize → Start
     subSystems/
-      TerrainGenApp.*            okno GLFW, pętla główna, layout 4 paneli ImGui, przełączanie trybów; lewy panel = zakładki widoku
+      TerrainGenApp.*            okno GLFW, pętla główna, layout 4 paneli ImGui, przełączanie trybów (`ITerrainMode` + `AppServices` + `RenderContext`); lewy panel = zakładki widoku
                                  (Display, Camera, Sun & sky, Materials, Presets, Saving, About), prawy = zakładki generacji subsystemu trybu
+      ITerrainMode.h, AppServices.*, RenderContext.h   interfejs trybu oraz współdzielone zasoby GPU (generator, erozja, woda, materiały, modele roślin)
       NoiseBasedGenerationSys.*  tryb "Noise heightmap": jeden szum + erozja (podgląd obok)
       TerrainGenerationSys.*     tryb "TerrainGen": 3 szumy + splajny + biomy, edytory ImPlot
       MapImportSys.*             tryb "Imported map": projekt z jedną kopią roboczą mapy (z pliku mapy, z projektu .ptgmap albo wysłana z innego trybu),
-                                 zakładki Project (Open/Save/Save as, Ctrl+S, `*`), Edit i Load, Saving = paczka eksportu; odczyt i zapis w tle;
-                                 MapImportEdit.cpp = zakładka Edit tej klasy (erozja, wygładzanie, skala wysokości, oryginał, Cofnij/Ponów, morze, rzeki i jeziora);
-                                 MapImportSculpt.cpp = pędzle (punkt pod kursorem, pociągnięcie na GPU, kółko pędzla);
-                                 MapImportBiomes.cpp = zakładka Biomes (klimat z terenu w tle, pokrycie terenu i georeferencja, przebieg GPU biomów, ustawienia projektu);
-                                 MapImportVegetation.cpp = zakładka „Vegetation” (rośliny automatyczne w tle, pędzel roślin, lista modeli z podglądem)
+                                 zakładki Project (Open/Save/Save as, Ctrl+S, `*`), Edit, Biomes, Vegetation i Load, Saving = paczka eksportu;
+                                 MapImportEdit.cpp = zakładka Edit tej klasy (erozja, wygładzanie, skala wysokości, oryginał, Cofnij/Ponów, morze);
+                                 MapFileBrowser.* = zakładka Load (wybór pliku, podgląd nagłówka, wycinek, zmniejszenie);
+                                 MapBrushController.* = pędzle (wybór aktywnego pędzla, wejście myszy, async depth picking, obrys, GpuSculpt);
+                                 MapHydrologyController.* = sieć rzek i jezior w tle + sekcja „Rivers and lakes”;
+                                 MapBiomesPipeline.* = zakładka Biomes (klimat z terenu w tle, pokrycie terenu i georeferencja, malowane biomy, przebieg GPU);
+                                 MapVegetationController.* = zakładka „Vegetation” (rośliny automatyczne w tle, pędzel roślin, kropki 2D, lista modeli)
     terrainGeneration/
-      WorldConfig.h              same dane: WorldConfig (TerrainConfig + BiomeConfig), NoiseMapConfig, ErosionConfig
+      WorldConfig.h              umbrella łącząca nagłówki domenowe: `TerrainConfig.h`, `BiomeConfig.h`, `RiverConfig.h`, `ErosionConfig.h`, `SplineConfig.h` + `NoiseMapConfig`
+      MapProjectSession.*        stan sesji projektu Imported map (wersja mapy, dirty, ścieżka, okno „Unsaved changes”) — bez GL/UI, pod testy
       Noise.h                    noise::NoiseConfigParameters (fBm, ridge, island, redistribution); sam szum jest tylko w GLSL
       MapBiomes.*                biomy mapy niegenerowanej (Imported map): `mapbiomes::Settings` (JSON w projekcie), C i M z mapy w metrach (`ComputeClimate`:
                                  odległość od brzegu, rzeźba w promieniu), wysokość dla klimatu (`ClimateHeight`) — wzorzec CPU dla `map_biome_compute.shader`
@@ -107,10 +114,10 @@ ProceduralTerrainGenerator/
       LandStats.*                udział wody i masy lądu (flood fill) z rzadkiej próbki świata (GpuHeightGenerator::SampleTerrain); „Land statistics” w zakładce Terrain i sekcja land: w --gpu-check
       Hydrology.*                sieć rzek regionu (metoda REGION): priority-flood, spływ D8, akumulacja, jeziora, biegi rzek → siatki dla RiverMap;
                                  `ComputeOnMap` = sieć całej mapy w metrach (Imported map)
-    opengl/                      cienkie wrappery: Shader, VertexArray/Buffer, IndexBuffer, TextureClass, Renderer, GpuQuery
+    opengl/                      cienkie wrappery i renderery (`ptg_render`, bez ImGui — panele UI w `ui/RenderPanels`): Shader, VertexArray/Buffer, IndexBuffer, TextureClass, Renderer, GpuQuery, DisplayMode.h, PatchGrid.*
       GpuBindings.h              rejestr wszystkich jednostek tekstur (0–15), UBO i SSBO; te same liczby w res/shaders/common/bindings.glsl (makra UNIT_*, UBO_*, SSBO_*)
       TerrainView.*              siatka + shader + tekstury (TERRAIN/OVERLAY/BIOMES), wspólny dla obu trybów
-      GpuHeightGenerator.*       jedyna generacja: szum, teren i biomy w compute shaderach (GenerateWorld = teren + biomy w jednym przebiegu); GpuHeightCheck.* = testy generacji (--gpu-check)
+      GpuHeightGenerator.*       jedyna generacja: szum, teren i biomy w compute shaderach (GenerateWorld = teren + biomy w jednym przebiegu)
       NoisePreview.*             podgląd edytowanego szumu jako mapa 2D w panelu ImGui (≤ 512 tekseli na dłuższym boku, preview_compute.shader = skala szarości)
       RiverMap.*                 sieć rzek z Hydrology na GPU (2 tekstury, jednostki 8–9), czytana przy generacji przez common/rivers.glsl, + siatka wody rzek i jezior
       GpuSurfacePass.*           mapa pochodnych (gradient + laplasjan) z mapy wysokości; uruchamia ją TerrainView i ChunkWorld (RunRegion = tylko wokół zmienionego prostokąta)
@@ -118,35 +125,31 @@ ProceduralTerrainGenerator/
       GpuErosion.*               erozja w compute: kroplowa (erosion_droplet_compute.shader, algorytm dawnej wersji CPU) albo rury wirtualne + termiczna
                                  (erosion_pipe_compute.shader); metoda = ErosionConfig::method
       GpuSculpt.*                pędzel na GPU (sculpt_compute.shader): jeden dab w kwadracie wokół pędzla, wprost do warstwy wysokości
+      Sky.*                      atmosfera: LUT transmitancji i widoku nieba (rozpraszanie Rayleigh/Mie/ozon, compute, co klatkę) + tło 3D (niebo, tarcza słońca, gwiazdy)
       Clouds.*                   chmury wolumetryczne: szumy 3D + mapa pogody (raz), ray march w compute w połowie rozdzielczości, składane przez niebo / po scenie
       ShadowMap.*                cienie słońca: cascaded shadow maps (teren + roślinność), dane kaskad w FrameBlock; WaterSurface.* = woda
       ChunkWorld.*               „Infinite generation”: quadtree chunków 128² z LOD wokół kamery, kolejka wg odległości, cache, skirts, rysowanie shaderem terenu
       TerrainMaterials.*         materiały terenu (tryb TEXTURED): lista z terrain_materials.json, texture arrays (albedo+wysokość, normal+roughness+AO; jednostki 4, 5)
-                                 + UBO parametrów FS (binding 0), sekcja „Terrain materials”
-    utility/
-      Camera.*                   kamera FPS (WASD, Space/lewy Shift, M = mysz, Esc = zwolnij mysz); EditorCamera.* = sterowanie myszą jak w edytorach (prawy, Alt + lewy, środkowy, kółko)
+                                 + UBO parametrów FS (binding 0)
+    scene/                       kamera i światło (`ptg_render`, bez ImGui)
+      Camera.*                   kamera FPS (WASD, Space/lewy Shift, M = mysz, Esc = zwolnij mysz)
       LightSource.*              słońce: światło kierunkowe (azymut, pora dnia = wysokość, cykl dnia), ambient, mgła (zamglenie wysokościowe + zanikanie na granicy)
-      Sky.*                      atmosfera: LUT transmitancji i widoku nieba (rozpraszanie Rayleigh/Mie/ozon, compute, co klatkę) + tło 3D (niebo, tarcza słońca, gwiazdy)
-      FrameMetrics.*             pomiary w panelu Output (czas klatki/CPU/GPU, trójkąty); RollingStats.h = średnia i maks. z ostatnich próbek;
-                                 FlightRecord.h = „Record flight” (prędkość, klatki > 20 ms, klatki z dziurą), pomiar kryterium Fazy 2
-      PresetPanel.*              sekcja „Presets” w ImGui (lista plików, nazwa); zapis i odczyt wykonuje subsystem
-      PlacesPanel.*              sekcja „Places” zakładki Presets: lista miejsc i jej plik; subsystem podaje bieżący widok i przenosi kamerę + mapę
-      PackPicker.*               sekcja „Export packs” zakładki Presets: lista paczek z exports/, „Load from pack” (subsystem stosuje `generation` + `worldOrigin`)
-      ErosionPanel.*             parametry erozji (wybór metody + jej pola, bez przycisków), wspólne dla zakładek Erosion obu trybów; nazwa metody
-      MapLabels.*                podpisy map rysowanych obok siebie (mapa + kopie po erozji): rzut w Draw, rysowanie w ramce ImGui
-      ExportPanel.*              sekcja „Saving” w ImGui: paczka w exports/<nazwa>/; subsystem podaje `ExportPanel::Pack` (mapy, zakres, metry na jednostkę, morze, preset)
-      NestedSplineEditor.*       edytor metody NESTED w zakładce splajnów TerrainGen: krzywa otwartego poziomu, ścieżka punktów, tabela punktów krzywej
-                                 (wartość albo „curve”, Open / Make sub-curve / Make constant),
-                                 mapa ciepła wysokości C × M przy wybranym W z linią brzegu
-      BiomeEditor.*              edytor tabeli biomów (lista, zakresy, diagram Whittakera T × H); edytuje tabelę w miejscu, subsystem przelicza biomy;
-                                 `ShowTerrainModifiers(false)` w Imported map
-      BiomeSettingsPanel.*       sekcje ustawień biomów wspólne dla TerrainGen i Imported map (blend, klimat, materiały)
-      PanelTabs.*                zakładki panelu: rzędy przycisków na górze (zawijane, gdy się nie mieszczą) + przewijana treść pod nimi; wybór trzymany po nazwie
+    platform/                    warstwa platformowa (`ptg_platform` + dialogi okienkowe aplikacji)
+      ResourceDir.*, PathUtf8.h  szukanie `res/` obok exe / roboczego / `PTG_RESOURCE_DIR`; konwersje UTF-8 dla `std::filesystem::path`
       FileDialog.*               systemowe okna otwierania i zapisu pliku (tylko Windows, comdlg32); przy porcie na Linuksa do zastąpienia
-      SendToImported.*           przyciski „Send map” / „Send eroded copy” w Saving TerrainGen i Noise: mapa z `ExportPanel::Pack` w metrach → `mapproject::Project`
-      utilities.*                helpery ImGui (NoiseImGui, DisplayModeImGui...), siatka patchy, kolory biomów
+    telemetry/                   pomiary wydajności (`FrameMetrics.*`, `RollingStats.h`, `FlightRecord.h`)
+    tools/                       osobne programy narzędziowe GPU (`ptg_gpu_check`: `GpuCheckMain.cpp`, `GpuHeightCheck.*`; `ptg_veg_tools`: `VegetationToolsMain.cpp`, `VegetationCheck.*`, `VegetationBench.cpp`)
+    ui/                          panele Dear ImGui / ImPlot i projekcja 2D/3D
+      RenderPanels.*, MaterialsPanel.cpp, VegetationModelsPanel.cpp   sekcje ImGui dla klas `opengl/` i `scene/`
+      EditorCamera.*             sterowanie myszą jak w edytorach (prawy, Alt + lewy, środkowy, kółko)
+      PresetPanel.*, PlacesPanel.*, PackPicker.*, WorldPresetsSection.h   sekcje zakładki Presets i pozycja mapy częściowej
+      ErosionPanel.*, RiverSettingsPanel.*, SplineEditorPanel.*, NestedSplineEditor.*   panele ustawień i edytory splajnów
+      MapLabels.*, ViewportProjector.*   projekcja napisów map, obrysu pędzla i kropek roślin na ekran
+      ExportPanel.*, SendToImported.*    eksport paczek oraz wysyłanie mapy do trybu Imported map
+      BiomeEditor.*, BiomeSettingsPanel.*  edytor tabeli biomów i wspólne ustawienia biomów
+      PanelTabs.*, utilities.*   zakładki panelu i helpery ImGui (`NoiseImGui`, `DisplayModeImGui`...)
     vendor/                      stb_image (jednostka translacji implementacji)
-  tests/                         testy jednostkowe ptg_core (doctest)
+  tests/                         testy jednostkowe `ptg_core`, `ptg_platform` i `telemetry/` (doctest)
   res/shaders/
     TerrainShaders/              VS → TCS → TES → FS, jedyny zestaw dla terenu (oba tryby)
     ComputeShaders/              height_compute.shader (szum, teren), biome_compute.shader, map_biome_compute.shader (biomy Imported map), surface_compute.shader, erosion_droplet/pipe_compute.shader; wspólne: common/noise.glsl, noise_params.glsl, simplex.glsl, surface.glsl,
@@ -246,7 +249,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   + własny poziom morza (`WaterHeight()` zwraca `nested.seaLevel`; `HasSea()` = LAYERED lub NESTED — tego używaj, gdy chodzi o „świat ma morze”, a `method == LAYERED`
   tylko dla pól LAYERED). Limity: 3–16 punktów na krzywą, ≤ 64 krzywe W, głębokość 3. GPU nie dostaje tablicy próbek: drzewo idzie spłaszczone (`nested::Flatten`)
   na koniec bufora `WorldInput` (`nestedCurves[81]`, `nestedKnots[81 * 16]` = `GpuWorldInput`), a `terrain.glsl` liczy je wprost (`nestedC/M/W`, tylko węzły potrzebne
-  segmentowi). Reguła jest dwa razy: `nested::EvaluateAt` (`NestedSpline.cpp`) i `terrain.glsl` — zmiana w jednym wymaga zmiany w drugim, sprawdza `--gpu-check`
+  segmentowi). Reguła jest dwa razy: `nested::EvaluateAt` (`NestedSpline.cpp`) i `terrain.glsl` — zmiana w jednym wymaga zmiany w drugim, sprawdza `ptg_gpu_check`
   (sekcja `nested:`, ≤ 1e-5; chunki i jeden przebieg bit w bit). Puste drzewo = jeszcze nie zrobione: pierwsze przełączenie na NESTED (`SetTerrainMethod`), odczyt presetu
   z NESTED bez drzewa i `nested::RootFor` (generacja) biorą `FromLayered` (gęste splajny LAYERED: krzywe M przycinane do 64 / liczba punktów lądu C,
   żeby drzewo zmieściło się w buforze; `SetNestedCurves` i tak sprawdza `Problem` przed kopiowaniem). Preset: pole `terrain.nested` {seaLevel, root}, `Check` odrzuca drzewo z `Problem`.
@@ -285,7 +288,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   (biom pod kamerą, woda `DrawMap`, podpisy map w Noise heightmap, eksport: `worldOrigin` w manifeście, rośliny i rzeki względem teksela (0, 0) mapy).
 - Chunki: tekstura ma margines 1 teksela (`textureSize = chunkSize + 3`, origin = `coord * chunkSize - 1`), a sąsiednie chunki dzielą teksele krawędzi.
   Brak szwów wymaga, żeby generacja była funkcją samej pozycji mapy: `float(texel) + origin` musi być dokładne (liczby całkowite), a nic nie może zależeć od
-  rozmiaru tekstury — wyspa używa `islandSize`, nie `mapSize`. `--gpu-check` (sekcja `chunk:`) porównuje chunk z fragmentem pełnej mapy bit w bit.
+  rozmiaru tekstury — wyspa używa `islandSize`, nie `mapSize`. `ptg_gpu_check` (sekcja `chunk:`) porównuje chunk z fragmentem pełnej mapy bit w bit.
   Uniformy shadera terenu ustawia `TerrainView::SetFrameUniforms` dla obu (`TerrainView` i `ChunkWorld` używają tych samych plików shaderów).
 - Kto pisze do warstwy wysokości, musi wziąć teksturę przez `LayerTexture` / `SetLayer` (one oznaczają `surfaceMap` jako nieaktualną). Zapis inną drogą zostawi
   starą normalną. `surfaceMap` nie zależy od `heightScale`: skala jest stosowana w `surface.glsl`.
@@ -323,7 +326,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   więc `RequestBiomes` przelicza też teren. Biomy wybiera wysokość przed modyfikatorami (bez pętli). Teren po modyfikatorach jest w [0, 1].
   Teren + biomy razem = `GpuHeightGenerator::GenerateWorld`: jeden przebieg `biome_compute.shader` (`writeHeight`) pisze wysokość, kolory, id i splat, szumy i odległości
   do biomów liczone raz (jedna pętla po biomach dla koloru, modyfikatorów i materiałów). Używają go chunki z biomami i mapa skończona, gdy trzeba obu.
-  Ścieżka modyfikatorów w `height_compute.shader` (`modifyHeight`) zostaje jako wzorzec: `--gpu-check` (sekcja `world:`) wymaga, żeby jeden przebieg był bit w bit
+  Ścieżka modyfikatorów w `height_compute.shader` (`modifyHeight`) zostaje jako wzorzec: `ptg_gpu_check` (sekcja `world:`) wymaga, żeby jeden przebieg był bit w bit
   równy dwóm osobnym — sumy w pętli `biome_compute.shader` muszą iść w tej samej kolejności co w `modifyHeight`.
 - Teksturowanie (tryb TEXTURED): tekstury materiałów nie są w gicie — `python tools/fetch_textures.py` pobiera je do `res/textures/terrain/` (lista i id = kolejność
   w `res/textures/terrain_materials.json`). Limit 16 = `TerrainMaterials::maxMaterials` = `biome::maxMaterials` = `MAX_MATERIALS` w GLSL — zmiana wymaga wszystkich trzech.
@@ -334,7 +337,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
 - Roślinność (Faza 4): modele glTF z Poly Haven nie są w gicie — `python tools/fetch_models.py` pobiera je do `res/vegetation/models/` (lista w `res/vegetation/vegetation_models.json`).
   `VegetationModels` wczytuje je w tle (wątki, bez GL) i instaluje w `Update` na wątku GL; LOD-y budowane przy pierwszym wczytaniu (`vegetation::BuildLods`) i trzymane
   w `res/vegetation/cache/` — zmiana algorytmu LOD-ów lub formatu wymaga podbicia `cacheVersion` w `VegetationMesh.cpp`, inaczej zostaną stare. Modele są w metrach
-  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `--vegetation-preview [folder]` (PNG).
+  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG).
   Prymityw bez `TEXCOORD_0` dostaje UV cylindryczne (`CylinderUvs`; stałe UV = rama tangentów z pochodnych NaN = czarny). Wariant ma `sinkPerSlope`
   (największy promień dolnych 10% modelu, metry): `PlaceChunk` obniża instancję o to · skala · gradient, żeby podstawa nie wisiała nad zboczem — gradient w jednostkach
   `PlacementSettings::gradientUnitsPerMetre` (świat: 4, nachylenie z wysokości mapy w metrach: 1); `ModelInfo` / `vegexport::Model` niosą to z `SinksOf`.
@@ -397,10 +400,10 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Impostory (tylko `kind` "tree"): przy instalacji `VegetationModels::BakeImpostors` renderuje LOD0 każdego wariantu z 8×8 kierunków półsfery (hemi-octahedral,
   `Impostor.h` = `common/impostor.glsl`, zmiana w obu; testy `ImpostorTests.cpp`) do tablicy tekstur 1024² (warstwa = wariant): albedo i normalna w przestrzeni modelu,
   tło przezroczyste, więc mipmapy są „premultiplied” (shader dzieli przez A). Rysowane jako czwarty poziom (`VegetationLayer::impostorLod`) od „Impostors from”,
-  quad do kamery mieszający 4 najbliższe klatki (`impostor_vertex/fragment.shader`); checkbox „Impostors” = LOD2 zamiast nich. Atlas zapisuje też `--vegetation-preview`.
-  Pomiar: `--vegetation-bench [gęstość] [wysokość oka m] [prefiks zrzutów, - = bez] [zasięg widoku m] [wysokość słońca °]` — las domyślnego świata, kamera w stronę największego lądu
+  quad do kamery mieszający 4 najbliższe klatki (`impostor_vertex/fragment.shader`); checkbox „Impostors” = LOD2 zamiast nich. Atlas zapisuje też `ptg_veg_tools --vegetation-preview`.
+  Pomiar: `ptg_veg_tools --vegetation-bench [gęstość] [wysokość oka m] [prefiks zrzutów, - = bez] [zasięg widoku m] [wysokość słońca °]` — las domyślnego świata, kamera w stronę największego lądu
   z roślinnością, ten sam układ mierzony z siatkami i z impostorami, czasy CPU też w czasie ładowania, zrzuty PNG.
-  Narzędzia z własnym oknem (`--gpu-check`, bench) muszą same ustawić `glPatchParameteri(GL_PATCH_VERTICES, 4)` (w aplikacji robi to `TerrainGenApp`), inaczej teren to śmieci.
+  Narzędzia z własnym oknem (`ptg_gpu_check`, `ptg_veg_tools`) muszą same ustawić `glPatchParameteri(GL_PATCH_VERTICES, 4)` (w aplikacji robi to `TerrainGenApp`), inaczej teren to śmieci.
   Klify, height blending, triplanar, specular i anti-tiling są w FS (`Terrain_fragment.shader`, `common/materials.glsl`), parametry w UBO `TerrainMaterials::Block`,
   który musi odpowiadać `TerrainMaterialBlock` (std140) pole w pole. Odczyty materiałów w FS przez `textureGrad` (pochodne z `surfaceSampling`, liczone w jednolitym
   przepływie sterowania). W FS uniform izolinii nazywa się `step` i zasłania wbudowane `step()` — nie używaj go w tym shaderze.
@@ -445,7 +448,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   w `exportpack::Material`), `_vegetation.json` ma `lodRanges` z `VegetationLayer::LodRanges`. Osie importerów: Godot = osie paczki, Unity = (x, y, rozmiarZ − z),
   obrót π − yaw (glTFast odwraca X). Zmiana pól manifestu lub `_vegetation.json`, które czytają importery, wymaga zmiany `PtgPackImporter.cs`, `ptg_pack.gd` /
   `ptg_builder.gd` i ponownego `tools\check_godot_import.bat`.
-- Import map: PNG/R16 nie przechowują zakresu wartości, więc wybiera go użytkownik (`valueRanges` w `MapImportSys.cpp`, albo „Custom (metres)”). `lodepng` nie zamienia koloru na szary
+- Import map: PNG/R16 nie przechowują zakresu wartości, więc wybiera go użytkownik (`valueRanges` w `MapFileBrowser.cpp`, albo „Custom (metres)”). `lodepng` nie zamienia koloru na szary
   ani niższej głębi na 16 bitów (błąd 56), dlatego PNG dekodujemy do RGBA o głębi pliku. Mapa żyje w `MapImportSys::map`, stąd pójdą przyszłe operacje na niej
   (Faza 6: jedna widoczna kopia robocza). Jednostki: mapa = metry / `metresPerUnit` (DEM i „Custom”: max(|min|, |max|, 1 m); zakres TerrainGen = 256, Noise = 64),
   więc tryby wyświetlania i culling (|h| ≤ 1,5) widzą ok. [-1, 1]; prawdziwe proporcje `trueHeightScale = metresPerUnit · worldUnitsPerTexel / piksel [m]`
@@ -464,9 +467,9 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   z |h| > 127 jednostek (bufor stałoprzecinkowy). Rzeki: `OnMapChanged` ustawia flagę, `UpdateRivers` liczy `hydrology::ComputeOnMap` w tle (wysokości
   metry / 256, długości w pikselach, próbka = całe komórki), wynik starszej `mapVersion` odrzucany; woda przez `WaterSurface::DrawMap` (poziomy siatki
   przeliczane na jednostki mapy w `UploadRiverWater`), bez żłobienia koryt. Historia nie trafia do pliku, ustawienia rzek tak.
-  Pędzle (C, sekcja „Sculpt” zakładki Edit, `MapImportSculpt.cpp`): wzory pędzli są dwa razy — `sculpt::Apply` (`Sculpt.cpp`, testy) i `sculpt_compute.shader`
+  Pędzle (C, sekcja „Sculpt” zakładki Edit, `MapBrushController.*`): wzory pędzli są dwa razy — `sculpt::Apply` (`Sculpt.cpp`, testy) i `sculpt_compute.shader`
   (`GpuSculpt`, kwadrat `sculpt::Area` wokół pędzla, czyta kopię kwadratu poszerzoną o zasięg SMOOTH) — zmiana w jednym wymaga zmiany w drugim, sprawdza
-  `--gpu-check` (sekcja `sculpt:`, ≤ 1e-5). Punkt pod kursorem: `PickUnderCursor` po `view.Draw` zleca odczyt 1 piksela głębi (`AsyncRead`, bez czekania na GPU) i odwraca macierze
+  `ptg_gpu_check` (sekcja `sculpt:`, ≤ 1e-5). Punkt pod kursorem: `PickUnderCursor` po `view.Draw` zleca odczyt 1 piksela głębi (`AsyncRead`, bez czekania na GPU) i odwraca macierze
   `TerrainView::FrameBlock` (te same w 3D i 2D), `sculpt::PickTexel` zakłada mapę bez offsetu. Wejście myszy (przycisk, Shift + kółko) zapamiętuje
   `SculptInputImGui` w ramce ImGui (`io.MouseWheel` znika w `EndFrame`), `UpdateSculpt` (w `Update`, następna klatka) prowadzi pociągnięcie: w trakcie mapa
   żyje tylko na GPU (`view.LayerTexture`) w niezmienionych jednostkach (kolory, „Height scale” i izolinie stoją), przycięta do `Stroke::limit`: 1,5, a dla
@@ -476,7 +479,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Działanie na klatkę × `deltaTime` (≤ 0,1 s). Klatka malowania liczy `surfaceMap` tylko w kwadracie dabu poszerzonym o 2 (`LayerTextureRegion` → `GpuSurfacePass::RunRegion`).
   Teksel pod kursorem pochodzi z odczytu sprzed 1–2 klatek (z macierzami, viewportem i rozmiarem mapy z chwili zlecenia; inny viewport / rozmiar,
   odczyt starszy niż 3 klatki albo nowa mapa = odrzucony).
-  Biomy (D1, zakładka Biomes, `MapImportBiomes.cpp`): tabela, klimat, szumy T/H i materiały jak w TerrainGen (`mapbiomes::Settings::config`), ale C i M
+  Biomy (D1, zakładka Biomes, `MapBiomesPipeline.*`): tabela, klimat, szumy T/H i materiały jak w TerrainGen (`mapbiomes::Settings::config`), ale C i M
   z mapy: C = podpisana odległość od brzegu (transformata odległości, ląd > morze) / `coastMetres` w [-1, 1] (bez morza 1), M = 2 · (max − min
   w promieniu `reliefRadiusMetres`) / `reliefMetres` − 1, W = 0; T i H = szumy w `climateOrigin + teksel · piksel` (metry), plamy materiałów w tekselach
   (`patchOrigin` = origin / piksel + teksel — na DEM 30 m plamy w metrach byłyby mniejsze od piksela). Klimat i elewacja biomów widzą
@@ -484,15 +487,15 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   biomy wody głębiały od brzegu. C/M liczy CPU w tle (`climateJob`, half2 → `GL_RG16F`) po każdej zmianie mapy/morza/ustawień klimatu (`climateStale`,
   ustawiane też w `OnMapChanged`; „Height of terrain 1” i „Height 0 at” tylko przebieg GPU), przebieg GPU (`GenerateMapBiomes` → warstwa BIOMES, id `GL_R32I`, splat) po zmianie tabeli/szumów/materiałów
   (`biomesStale`); w trakcie pociągnięcia pędzla nic się nie przelicza. Wzory są dwa razy: `MapBiomes.cpp` (+ `Biome.cpp`) i `map_biome_compute.shader`
-  (+ `common/biomes.glsl`) — sprawdza `--gpu-check` (sekcja `mapbiomes:`). Modyfikatorów terenu i rzek w biomach mapy nie ma. Id czytane z GPU dopiero
+  (+ `common/biomes.glsl`) — sprawdza `ptg_gpu_check` (sekcja `mapbiomes:`). Modyfikatorów terenu i rzek w biomach mapy nie ma. Id czytane z GPU dopiero
   przy eksporcie (eksport map biomów zablokowany, gdy coś jest nieaktualne). Mapa wysłana z TerrainGen: `mapbiomes::FromGeneration` (tabela presetu,
   `heightUnitMetres` = metry na jednostkę, origin = `worldOrigin`), więc biomy wychodzą podobne do TerrainGen (C/M z mapy, nie z szumów).
-  Pędzel biomów (D2, sekcja „Paint” zakładki Biomes, `MapImportBiomes.cpp`; wyklucza się ze Sculpt, to samo wejście myszy co pędzle terenu):
+  Pędzel biomów (D2, sekcja „Paint” zakładki Biomes, `MapBiomesPipeline.*`; wyklucza się ze Sculpt, to samo wejście myszy co pędzle terenu):
   `biomePaint` (`biomepaint::Layer`) = paleta nazw biomów (≤ 255, slot 0 = nic) + na teksel slot i siła 0–255; 0×0 do pierwszego pociągnięcia,
   potem rozmiar mapy, `paintTexture` (`GL_RG8UI`) istnieje dokładnie wtedy. Shader miesza wg siły s: kolor automatu → biomu, materiały = znormalizowana
   mieszanka automatu i znormalizowane warstwy biomu (przed plamami), id = biom od s ≥ 128/255; slot o nazwie spoza tabeli (`SlotBiomes` = -1) = automat,
   więc zmiana kolejności tabeli nie psuje malowania. Reguły dwa razy: `BiomePaint.cpp` (`Apply`, `PaintedMaterials`) i `map_biome_compute.shader`
-  (`paintMaterials`) — sprawdza `--gpu-check` (`mapbiomes: paint…`, `region equals the whole map`). Dab: zmiana na CPU → `UploadRegion` prostokąta →
+  (`paintMaterials`) — sprawdza `ptg_gpu_check` (`mapbiomes: paint…`, `region equals the whole map`). Dab: zmiana na CPU → `UploadRegion` prostokąta →
   `RunBiomePass(prostokąt)` (`MapBiomeInput::region`; świeży cel BIOMES/splat/id = cała mapa). Pociągnięcie = krok historii z warstwą sprzed niego
   (`mapedit::Step::paint`, Cofnij takiego kroku nie liczy klimatu ani jednostek), „Clear painting” też. Nowa mapa czyści warstwę, edycja terenu ją zostawia,
   reload tego samego pliku zostawia przy tym samym rozmiarze; projekt v4 trzyma ją, gdy coś jest pomalowane.
@@ -509,7 +512,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   mapą pomijane, ale zostają w warstwie), `Pack/Unpack`. Osobny `placedLayer` (zestaw „extra”), w `mapedit::Step::plants`, w projekcie i w eksporcie
   (`vegexport::Input::extra`, poza limitem); przesadzanie roślin automatycznych ich nie rusza. Reload tego samego pliku (zakres wartości) je zostawia.
   Widok 2D roślin nie rysuje: rośliny z pędzla jako kropki (`ProjectPlacedDots` po `Draw`, rysowane w `SculptInputImGui`, ≤ 50 tys.).
-  Rośliny automatyczne (D4, sekcja „Automatic plants” zakładki „Vegetation”, `MapImportVegetation.cpp`): prawdziwa skala piksela — `vegexport::PlaceMapLimited` (chunki
+  Rośliny automatyczne (D4, sekcja „Automatic plants” zakładki „Vegetation”, `MapVegetationController.*`): prawdziwa skala piksela — `vegexport::PlaceMapLimited` (chunki
   `vegexport::ChunkMetres(piksel)` ≈ 128 pikseli, wielokrotność 8 m; pozycje względem teksela (0, 0) przez `PlacementSettings::gridOrigin`, więc
   floaty trzymają centymetry daleko od początku świata, a komórki i hashe zostają na siatce; nachylenie z wysokości mapy, bez `surfaceMap`; wiersze na wątkach) na kopii mapy i id biomów odczytanych z GPU, w tle (`plantJob`),
   wynik sortowany w zadaniu (`vegetation::SortIntoSquares`, `SetExtraInstances` tylko sprawdza kolejność),
@@ -544,9 +547,9 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   brzeg przycina test głębi z terenem, na skończonej mapie `clipRect`. Poziom wody zostaje tylko w jeziorach i korytach (dno wyżłobione); suche narożniki
   i brzegi rzek schodzą pod grunt próbki (`Network::ground`), inaczej tafla wisiała nad niższym terenem (odpływ jeziora, zbocze obok rzeki). Wodospady i kaskady: wierzchołek ma `slope` (nachylenie tafli rzeki) i `foam` (najbardziej stromy spadek w górę biegu, zanik `foamLength` = 12 tekseli w dół, liczony w `Compute` po kolejności spływu), oba w wysokości na teksel; VS przelicza je na nachylenie rysowane (`heightScale / texelSize`, Imported map skaluje je jak `level`), FS: stroma woda (0,3–0,7) = biały smugowany strumień, poniżej kotłująca się piana. Jeziora mniejsze od `minLakeArea` (grupa 4-spójnych komórek) są lądem — testy na małych mapach
   z jeziorem ustawiają `minLakeArea = 0`. Nowy parametr rzek = `RiverConfig` + presety
-  (`RiversToJson`/`ReadRivers`/`CheckRivers`) + `PresetTests` + UI; zmiana shadera → `--gpu-check` (sekcja `rivers:`).
+  (`RiversToJson`/`ReadRivers`/`CheckRivers`) + `PresetTests` + UI; zmiana shadera → `ptg_gpu_check` (sekcja `rivers:`).
 - **Generacja jest tylko w GLSL** (`ComputeShaders/`, `common/noise.glsl`, `common/simplex.glsl`, `common/surface.glsl`). Nowe pole configu szumu trzeba
-  dopisać do `NoiseParams` (`noise_params.glsl`), `GpuNoiseParams`/`SetNoise` (`GpuHeightGenerator.cpp`), presetów i UI, a potem uruchomić `--gpu-check`.
+  dopisać do `NoiseParams` (`noise_params.glsl`), `GpuNoiseParams`/`SetNoise` (`GpuHeightGenerator.cpp`), presetów i UI, a potem uruchomić `ptg_gpu_check`.
 - LOD chunków: poziom L bierze co 2^L-tą próbkę (`MapArea::step`, potęga dwójki, więc próbki poziomów się pokrywają). Siatka chunka jest jedna, skalowana w XZ uniformem
   `meshScale` (VS), a skirty (wierzchołki z `aPos.y = -1`) TES opuszcza o `skirtDepth`; `SetFrameUniforms` ustawia oba na neutralne (1 i 0) dla `TerrainView`.
   Culling (chunki na CPU w `ChunkWorld`, patche w TCS) zakłada |wysokość| ≤ 1,5 (`heightBound` w `ChunkWorld.cpp` = uniform `heightBound` w TCS z

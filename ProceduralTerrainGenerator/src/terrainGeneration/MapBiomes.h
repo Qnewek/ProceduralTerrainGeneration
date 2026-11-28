@@ -11,7 +11,7 @@
 #include "glm/glm.hpp"
 
 #include "Grid.h"
-#include "WorldConfig.h"
+#include "BiomeConfig.h"
 
 //Biomes of a map that was not generated (the "Imported map" mode): the biome table and climate of TerrainGen, with the parameters the
 //noises would give computed from the map instead. Settings are saved in the map project (.ptgmap) as JSON

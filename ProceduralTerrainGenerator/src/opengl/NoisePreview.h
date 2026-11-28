@@ -25,10 +25,10 @@ public:
 	//@param origin - map position of its first texel (a partial map moved over the world)
 	void Generate(GpuHeightGenerator& gpu, const noise::NoiseConfigParameters& config, int mapWidth, int mapHeight, glm::ivec2 origin = glm::ivec2(0));
 
-	//Draws the picture with ImGui, as wide as the available space, row y = 0 at the top like the 2D map; nothing before Generate
-	void ImGuiDraw() const;
-
 private:
+	//Draws the picture in the panel (RenderPanels::NoisePreviewImage), row y = 0 at the top like the 2D map; nothing before Generate
+	friend struct RenderPanels;
+
 	std::unique_ptr<Shader> shader;
 	std::unique_ptr<TextureClass> values, colors;
 };

@@ -8,6 +8,7 @@
 #include "glm/gtc/matrix_transform.hpp"
 
 #include "GpuHeightGenerator.h"
+#include "PatchGrid.h"
 #include "TerrainMaterials.h"
 
 TerrainView::TerrainView()

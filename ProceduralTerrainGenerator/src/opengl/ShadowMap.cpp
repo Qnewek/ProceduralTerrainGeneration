@@ -5,7 +5,6 @@
 #include <iostream>
 
 #include "glm/gtc/matrix_transform.hpp"
-#include "imgui.h"
 
 #include "Camera.h"
 #include "LightSource.h"
@@ -218,37 +217,6 @@ void ShadowMap::Apply(FrameUniforms::Block& block) const
 		block.shadowSplits[c] = cascades[c].farDepth;
 		block.shadowTexels[c] = cascades[c].texel;
 	}
-}
-
-void ShadowMap::ImGuiDraw()
-{
-	ImGui::SeparatorText("Shadows");
-	ImGui::Checkbox("Sun shadows", &enabled);
-	ImGui::SetItemTooltip("Shadows of the terrain and the plants in the 3D view of infinite generation");
-	if (!enabled) {
-		return;
-	}
-	ImGui::SliderFloat("Shadow distance", &distanceMetres, 50.0f, 2000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
-	ImGui::SetItemTooltip("Shadows fade out at this distance; a shorter one makes them sharper");
-	ImGui::SliderInt("Cascades", &cascadeCount, 1, FrameUniforms::maxShadowCascades);
-	ImGui::SetItemTooltip("Shadow maps of growing size from the camera on: more cascades = sharper nearDepth shadows, more drawing");
-	static const int resolutions[] = { 1024, 2048, 4096 };
-	static const char* resolutionNames[] = { "1024", "2048", "4096" };
-	int current = 0;
-	for (int i = 0; i < 3; i++) {
-		if (resolutions[i] == resolution) {
-			current = i;
-		}
-	}
-	if (ImGui::Combo("Shadow resolution", &current, resolutionNames, 3)) {
-		resolution = resolutions[current];
-	}
-	ImGui::Checkbox("Farthest cascade every other frame", &farEveryOther);
-	ImGui::SetItemTooltip("The last cascade is drawn every other frame and reused in between (with 2 or more cascades): cheaper, its shadows may lag a frame");
-	ImGui::SliderFloat("Shadow strength", &strength, 0.0f, 1.0f, "%.2f");
-	ImGui::SetItemTooltip("Share of the sunlight a shadow takes away (the sky light stays)");
-	ImGui::SliderFloat("Cascade split", &splitLambda, 0.0f, 1.0f, "%.2f");
-	ImGui::SetItemTooltip("0 = cascades of equal depth, 1 = each cascade a fixed multiple of the one before (sharper close up)");
 }
 
 bool ShadowMap::Render(Renderer& renderer, Camera& camera, const LightSource& light, const TerrainRenderSettings& settings, ChunkWorld& chunks,

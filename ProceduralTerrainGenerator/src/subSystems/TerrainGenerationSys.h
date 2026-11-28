@@ -7,8 +7,8 @@
 
 #include "glm/glm.hpp"
 
-#include "utilities.h"
 #include "Biome.h"
+#include "ITerrainMode.h"
 #include "ChunkWorld.h"
 #include "NoisePreview.h"
 #include "Grid.h"
@@ -22,11 +22,9 @@
 #include "Camera.h"
 #include "LightSource.h"
 #include "TerrainView.h"
-#include "PresetPanel.h"
 #include "ExportPanel.h"
 #include "MapProject.h"
-#include "PlacesPanel.h"
-#include "PackPicker.h"
+#include "WorldPresetsSection.h"
 #include "BiomeEditor.h"
 #include "PanelTabs.h"
 #include "GrassLayer.h"
@@ -36,6 +34,7 @@
 #include "GpuErosion.h"
 #include "MapLabels.h"
 #include "NestedSplineEditor.h"
+#include "SplineEditorPanel.h"
 #include "VegetationExport.h"
 
 //What has to be regenerated at the next Update; with infinite generation a terrain or biome request regenerates the chunks
@@ -47,9 +46,13 @@ struct WorldRequest {
 	bool Any() const { return terrain || biomes; }
 };
 
-class TerrainGenerationSys
+class TerrainGenerationSys : public ITerrainMode
 {
 private:
+	//Map size at startup, and world units of height 1: continents thousands of texels wide need a larger scale than one small map
+	static constexpr int startSize = 250;
+	static constexpr float worldHeightScale = 1024.0f;
+	AppServices* services = nullptr;
 	bool changeTerrain = false;
 	bool biomesGeneration = false;
 	bool infiniteGeneration = true;
@@ -67,8 +70,8 @@ private:
 	VegetationModels* vegetationModels = nullptr;
 	//Grass near the camera; grows on the materials of the application
 	GrassLayer grass;
-	//Sea, rivers and lakes
-	WaterSurface water;
+	//Sea, rivers and lakes; shared with the Imported map mode (AppServices)
+	WaterSurface* water = nullptr;
 	//Sun shadows
 	ShadowMap shadows;
 	const TerrainMaterials* terrainMaterials = nullptr;
@@ -101,7 +104,7 @@ private:
 	//World parameters (map size, terrain, biomes) edited by the UI; generators only read them
 	WorldConfig world;
 
-	GpuHeightGenerator gpu;
+	GpuHeightGenerator* gpu = nullptr;		//shared (AppServices)
 	WorldRequest pending;
 
 	std::unique_ptr<TextureClass> biomeIds;
@@ -158,7 +161,7 @@ private:
 
 	//Erosion of the partial map only (a simulation, not part of the deterministic world): the eroded copy of the terrain lies in the OVERLAY
 	//layer and is drawn next to the map along X, with its water and plants; biomes and materials stay those of the map
-	GpuErosion gpuErosion;
+	GpuErosion* gpuErosion = nullptr;		//shared (AppServices)
 	struct ErodedTerrain {
 		bool shown = false;			//OVERLAY holds an eroded copy of the current terrain
 		bool requested = false;		//"Erode map": erodes at the next Update (the copy again, or the terrain after a reset)
@@ -210,20 +213,18 @@ private:
 
 	//Replaces the world parameters, resets editors holding copies of them and regenerates everything shown
 	void ApplyWorld(const WorldConfig& loaded);
-	PresetPanel presets{ "presets/world" };
 	ExportPanel exporter{ "exports" };
 	std::optional<mapproject::Project> sentMap;	//"Send map" pressed, waiting for TakeSentMap
-	PlacesPanel places{ "places/world.json" };
-	PackPicker packs{ "exports" };
 	//Mode name in export packs
 	static constexpr const char* packMode = "TerrainGen";
-	//Presets are saved with the map position and loading one with a position moves the map there
-	bool presetPosition = true;
+	//The Presets tab: presets, places and export packs of the mode
+	WorldPresetsSection<WorldConfig> presetsSection{ "presets/world", "places/world.json", "exports", packMode,
+		"Saving: the preset also keeps where the partial map lies (in the infinite world: the map under the camera).\n"
+		"Loading: a preset with a position moves the map there and the camera above it. Off = only the parameters" };
 	//Map offset of the current view: under the camera in the infinite world (where leaving it puts the map), else of the partial map
 	glm::ivec2 PlaceOffset(const Camera& camera) const { return infiniteGeneration ? OffsetUnder(camera) : mapOffset; }
 	//Moves the map to offset and the camera above it (a place without a camera: preset, pack)
 	void GoToMap(glm::ivec2 offset, Camera& camera);
-	void LoadPack(const exportpack::PackSource& source, Camera& camera);
 	BiomeEditor biomeEditor;
 
 	//Tabs of the right panel (generation); the open tab is the edited part, e.g. its noise gets the 2D picture
@@ -242,7 +243,8 @@ private:
 	WorldGenParameter editedSplineComponent = WorldGenParameter::CONTINENTALNESS;
 	BiomeParameter editedBiomeComponent = BiomeParameter::TEMPERATURE;
 	int samplingResolution = 500;
-	int splineDraggedPoint = -1;
+	//Plot editor of the LAYERED and SPLINE curves
+	SplineEditorPanel splineEditor;
 	//The spline editor of the NESTED method
 	NestedSplineEditor nestedEditor;
 
@@ -265,50 +267,54 @@ private:
 	//@return true if biomes are off
 	bool BiomesOffNotice();
 
+	//Names of the surface materials for the biome editor, in the order of their ids
+	void SetMaterialNames(std::vector<std::string> names) { materialNames = names; biomeEditor.SetMaterialNames(std::move(names)); }
+	//Models drawn on the infinite world; nullptr = no vegetation
+	void SetVegetationModels(VegetationModels* models);
+
 public:
 	TerrainGenerationSys();
-	~TerrainGenerationSys();
-	
-	bool Initialize(int _width, int _height, float _heightScale);
-	//Called every frame before Draw: generates what was requested, or the chunks around the camera
-	//@param camera - moved to the finite map when infinite generation is turned off
-	void Update(Camera& camera);
+	~TerrainGenerationSys() override;
 
-	void Draw(Renderer& renderer, Camera& camera, LightSource& light);
+	const char* Name() const override { return "TerrainGen"; }
+	//Takes the shared generator, erosion, water, materials (the grass grows on them) and vegetation models from services
+	bool Initialize(AppServices& _services) override;
+	//Frees the shared erosion buffers and the copy of the scene of the water (AppServices::ReleaseCaches)
+	void OnDeactivate() override;
+	//Called every frame before Draw: generates what was requested, or the chunks around the camera
+	//(the camera is moved to the finite map when infinite generation is turned off)
+	void Update(RenderContext& context) override;
+
+	void Draw(RenderContext& context) override;
 	//true while the 2D map is shown instead of the 3D view
-	bool FlatView() const { return renderSettings.map2d; }
+	bool FlatView() const override { return renderSettings.map2d; }
 	//Zoom of the 2D map for the editor camera, nullptr in 3D; the infinite world only zooms inside the area it shows
-	cameramath::FlatZoom* FlatViewZoom()
+	cameramath::FlatZoom* FlatViewZoom() override
 	{
 		renderSettings.flatZoom.fixedFrame = chunksShown;
 		return renderSettings.map2d ? &renderSettings.flatZoom : nullptr;
 	}
 	//Infinite generation shows chunks with part of the view not generated yet
-	bool HoleInView() const { return chunksShown && chunks.HasHoleInView(); }
-	void ReloadShaders()
+	bool HoleInView() const override { return chunksShown && chunks.HasHoleInView(); }
+	void ReloadShaders() override
 	{
-		view.ReloadShader(); chunks.ReloadShader(); gpu.ReloadShaders(); noisePreview.ReloadShader(); vegetationLayer.ReloadShader(); grass.ReloadShader(); water.ReloadShader();
-		gpuErosion.ReloadShaders();
+		view.ReloadShader(); chunks.ReloadShader(); noisePreview.ReloadShader(); vegetationLayer.ReloadShader(); grass.ReloadShader();
 	}
-	//Names of the surface materials for the biome editor, in the order of their ids
-	void SetMaterialNames(std::vector<std::string> names) { materialNames = names; biomeEditor.SetMaterialNames(std::move(names)); }
-	//Models drawn on the infinite world; nullptr (before the models are destroyed) = no vegetation
-	void SetVegetationModels(VegetationModels* models);
 	//Placement settings and statistics, in the Vegetation tab
-	void ImGuiVegetation() { vegetationLayer.ImGuiDraw(); grass.ImGuiDraw(); }
-	//Materials the grass grows on (TerrainMaterial::grass); nullptr (before they are destroyed) = no grass
-	void SetTerrainMaterials(const TerrainMaterials* materials) { terrainMaterials = materials; }
+	void ImGuiVegetation() override;
 	//Right panel: the generation tabs
-	void ImGuiRightPanel();
+	void ImGuiRightPanel() override;
 	//Content of the Display, Presets and Saving tabs of the left panel
-	void ImGuiDisplay();
+	void ImGuiDisplay() override;
+	bool HasPresets() const override { return true; }
 	//@param camera - saved with a place, moved by loading one
-	void ImGuiPresets(Camera& camera);
-	void ImGuiSaving();
+	void ImGuiPresets(Camera& camera) override;
+	void ImGuiSaving() override;
 	//A map sent to the Imported map mode from the Saving tab, once
-	std::optional<mapproject::Project> TakeSentMap() { return std::exchange(sentMap, std::nullopt); }
-	void ImGuiOutput(glm::vec3 pos);
+	std::optional<mapproject::Project> TakeSentMap() override { return std::exchange(sentMap, std::nullopt); }
+	//@param camera - the biome under it is shown
+	void ImGuiOutput(const Camera& camera) override;
 	//Names of the map and its eroded copy over the scene of the last Draw; in the ImGui frame, after the panels
-	void ImGuiMapLabels() const { mapLabels.ImGuiDraw(); }
+	void ImGuiMapLabels() override { mapLabels.ImGuiDraw(); }
 };
 

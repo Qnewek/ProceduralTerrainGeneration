@@ -5,7 +5,6 @@
 #include <iostream>
 
 #include "glm/gtc/matrix_transform.hpp"
-#include "imgui.h"
 
 #include "Camera.h"
 #include "ChunkWorld.h"
@@ -245,21 +244,3 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 	}
 }
 
-void GrassLayer::ImGuiDraw()
-{
-	ImGui::SeparatorText("Grass");
-	ImGui::Checkbox("Grass", &enabled);
-	ImGui::SetItemTooltip("Blades of grass near the camera, on materials with grass (terrain_materials.json); needs biomes");
-	if (!enabled) {
-		return;
-	}
-	ImGui::SliderFloat("Blades per m2", &density, 1.0f, 32.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
-	ImGui::SliderFloat("Grass range", &range, 10.0f, 200.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
-	ImGui::SetItemTooltip("Beyond a quarter of it the blades get sparser and wider; at its end they shrink away");
-	ImGui::SliderFloat("Blade height", &bladeHeight, 0.1f, 1.5f, "%.2f m");
-	ImGui::SliderFloat("Blade width", &bladeWidth, 0.01f, 0.2f, "%.3f m");
-	ImGui::SliderFloat("Wind", &windStrength, 0.0f, 1.0f, "%.2f");
-	ImGui::SliderFloat("Wind speed", &windSpeed, 0.0f, 5.0f, "%.1f");
-	ImGui::SliderFloat("Wind direction", &windAngle, 0.0f, 360.0f, "%.0f deg");
-	ImGui::Text("Blades drawn: %d%s", drawnBlades, static_cast<GLuint>(drawnBlades) >= capacity ? " (buffer full)" : "");
-}

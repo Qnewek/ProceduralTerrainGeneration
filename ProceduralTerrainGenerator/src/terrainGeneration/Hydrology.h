@@ -8,7 +8,7 @@
 #include "glm/glm.hpp"
 
 #include "Grid.h"
-#include "WorldConfig.h"
+#include "RiverConfig.h"
 
 //River network of a region of the world (rivers::Method::REGION), computed on the CPU from a coarse sample of the terrain without rivers
 //(GpuHeightGenerator::SampleTerrain). Water drains from every cell (priority flood, Barnes et al. 2014), depressions fill into lakes,

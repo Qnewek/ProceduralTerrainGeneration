@@ -4,7 +4,6 @@
 #include <cmath>
 #include <iostream>
 
-#include "imgui.h"
 #include "glm/gtc/matrix_transform.hpp"
 
 namespace {
@@ -64,12 +63,6 @@ bool ChunkWorld::ReloadShader()
 	Invalidate();
 	const bool depth = depthShader->Reload();
 	return shader->Reload() && depth;
-}
-
-void ChunkWorld::ImGuiDraw()
-{
-	ImGui::SliderFloat("Detail distance", &lodDistance, 1.5f, 6.0f, "%.1f chunks");
-	ImGui::SetItemTooltip("A chunk nearer to the camera than this many of its sizes is drawn as four chunks with twice the detail");
 }
 
 //Patches in the order of utilities::GenerateVerticesForResolution: (x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1).
@@ -137,24 +130,6 @@ void ChunkWorld::MeasureChange()
 		measuringChange = false;
 		measuredChanges++;
 	}
-}
-
-void ChunkWorld::ImGuiUpdateTimes() const
-{
-	if (measuredChanges == 0 && !measuringChange) {
-		return;
-	}
-	if (updateMs < 0.0) {
-		ImGui::Text("Last change: waiting for the view...");
-	}
-	else if (fullDetailMs < 0.0) {
-		ImGui::Text("Last change: in view after %.0f ms, waiting for full detail...", updateMs);
-	}
-	else {
-		ImGui::Text("Last change: in view after %.0f ms, full detail after %.0f ms", updateMs, fullDetailMs);
-	}
-	ImGui::SetItemTooltip("Measured from the parameter change to the frame whose plan found every drawn chunk current,\n"
-		"then until no chunk in view waits for generation. Includes waiting for frames (vsync)");
 }
 
 void ChunkWorld::SetBiomes(bool enabled)

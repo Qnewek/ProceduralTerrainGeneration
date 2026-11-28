@@ -1,5 +1,6 @@
 #pragma once
 
+#include <type_traits>
 #include <vector>
 #include <GL/glew.h>
 
@@ -31,33 +32,32 @@ private:
 	unsigned int m_Stride=0;
 public:
 
+	//Appends count components of T (float, unsigned int or unsigned char, the last normalized). One template with if constexpr instead of
+	//explicit specializations inside the class, which only MSVC accepts
 	template<typename T>
 	void Push(unsigned int count)
 	{
-		static_assert(false);
+		if constexpr (std::is_same_v<T, float>) {
+			Append(GL_FLOAT, count, GL_FALSE);
+		}
+		else if constexpr (std::is_same_v<T, unsigned int>) {
+			Append(GL_UNSIGNED_INT, count, GL_FALSE);
+		}
+		else if constexpr (std::is_same_v<T, unsigned char>) {
+			Append(GL_UNSIGNED_BYTE, count, GL_TRUE);
+		}
+		else {
+			static_assert(!sizeof(T), "VertexBufferLayout::Push: float, unsigned int or unsigned char only");
+		}
 	}
 
-	template<>
-	void Push<float>(unsigned int count)
-	{
-		m_Elements.push_back({ GL_FLOAT, count, GL_FALSE });
-		m_Stride += VertexBufferElement::GetSizeOfType(GL_FLOAT) * count;
-	}
-
-	template<>
-	void Push<unsigned int>(unsigned int count)
-	{
-		m_Elements.push_back({ GL_UNSIGNED_INT, count, GL_FALSE });
-		m_Stride += VertexBufferElement::GetSizeOfType(GL_UNSIGNED_INT)*count;
-	}
-
-	template<>
-	void Push<unsigned char>(unsigned int count)
-	{
-		m_Elements.push_back({ GL_UNSIGNED_BYTE, count, GL_TRUE });
-		m_Stride += VertexBufferElement::GetSizeOfType(GL_UNSIGNED_BYTE)*count;
-	}
-
-	inline const std::vector<VertexBufferElement> GetElements() const { return m_Elements; }
+	inline const std::vector<VertexBufferElement>& GetElements() const { return m_Elements; }
 	inline unsigned int GetStride() const { return m_Stride; }
+
+private:
+	void Append(unsigned int type, unsigned int count, unsigned char normalized)
+	{
+		m_Elements.push_back({ type, count, normalized });
+		m_Stride += VertexBufferElement::GetSizeOfType(type) * count;
+	}
 };

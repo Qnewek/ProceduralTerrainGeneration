@@ -72,6 +72,13 @@ void GpuErosion::ReloadShaders()
 	pipe->Reload();
 }
 
+void GpuErosion::ReleaseBuffers()
+{
+	glDeleteBuffers(1, &heightBuffer);
+	heightBuffer = 0;
+	heightCapacity = 0;
+}
+
 void GpuErosion::ReserveHeights(size_t texels)
 {
 	if (texels <= heightCapacity) {

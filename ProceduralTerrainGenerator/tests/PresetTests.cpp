@@ -855,3 +855,70 @@ TEST_CASE("Preset Save rejects NaN in noise, spline and erosion configs")
 
 	std::filesystem::remove_all(folder);
 }
+
+TEST_CASE("ValidMapOffset checks exact integer bounds")
+{
+	CHECK(preset::ValidMapOffset(glm::ivec2(0, 0)));
+	CHECK(preset::ValidMapOffset(glm::ivec2(preset::maxMapOffset, -preset::maxMapOffset)));
+	CHECK_FALSE(preset::ValidMapOffset(glm::ivec2(preset::maxMapOffset + 1, 0)));
+	CHECK_FALSE(preset::ValidMapOffset(glm::ivec2(-preset::maxMapOffset - 1, 0)));
+	CHECK_FALSE(preset::ValidMapOffset(glm::ivec2(0, preset::maxMapOffset + 1)));
+	CHECK_FALSE(preset::ValidMapOffset(glm::ivec2(0, -preset::maxMapOffset - 1)));
+}
+
+TEST_CASE("Invalid noise presets are rejected and partial biome/river JSON preserves defaults")
+{
+	NoiseMapConfig base;
+	base.width = 64;
+	base.height = 32;
+	base.noise = DistinctNoise(2);
+	base.erosion = DistinctErosion();
+	const std::string validNoise = preset::ToJson(base);
+
+	const std::string badNoiseCases[] = {
+		R"({"kind": "world", "version": 2, "width": 64, "height": 32})",
+		Replaced(validNoise, "\"version\": 2", "\"version\": 9"),
+		Replaced(validNoise, "\"method\": \"PIPES\"", "\"method\": \"NONE\""),
+		Replaced(validNoise, "\"width\": 64", "\"width\": 1"),
+	};
+	for (const std::string& text : badNoiseCases) {
+		NoiseMapConfig loaded;
+		loaded.width = 91;
+		std::string error;
+		CHECK_FALSE(preset::FromJson(text, loaded, error));
+		CHECK_FALSE(error.empty());
+		CHECK(loaded.width == 91);
+	}
+
+	const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ptg_noise_preset_reject_tests";
+	std::filesystem::remove_all(folder);
+	const std::filesystem::path path = folder / "noise.json";
+	std::string error;
+	REQUIRE_MESSAGE(preset::Save(path, base, error), error);
+
+	NoiseMapConfig invalidNoise = base;
+	invalidNoise.width = 0;
+	CHECK_FALSE(preset::Save(path, invalidNoise, error));
+	invalidNoise = base;
+	invalidNoise.noise.scale = std::numeric_limits<float>::quiet_NaN();
+	CHECK_FALSE(preset::Save(path, invalidNoise, error));
+	CHECK_FALSE(preset::Save(path, base, glm::ivec2(preset::maxMapOffset + 1, 0), error));
+
+	NoiseMapConfig reloaded;
+	REQUIRE_MESSAGE(preset::Load(path, reloaded, error), error);
+	CHECK(reloaded.width == 64);
+	std::filesystem::remove_all(folder);
+
+	BiomeConfig partialBiomes = DistinctWorld().biomes;
+	partialBiomes.blendWidth = 0.44f;
+	REQUIRE_MESSAGE(preset::BiomesFromJson(R"({"modifyTerrain": true})", partialBiomes, error), error);
+	CHECK(partialBiomes.modifyTerrain);
+	CHECK(partialBiomes.blendWidth == 0.44f);
+	CHECK(partialBiomes.table.size() == 2);
+
+	rivers::RiverConfig partialRivers = DistinctWorld().rivers;
+	REQUIRE_MESSAGE(preset::RiversFromJson(R"({"method": "REGION", "cellSize": 8})", partialRivers, error), error);
+	CHECK(partialRivers.method == rivers::Method::REGION);
+	CHECK(partialRivers.cellSize == 8);
+	CHECK(partialRivers.meander == rivers::RiverConfig{}.meander);
+}

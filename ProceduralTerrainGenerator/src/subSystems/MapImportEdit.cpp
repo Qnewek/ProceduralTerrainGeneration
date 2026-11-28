@@ -32,8 +32,21 @@ void MapImportSys::ShowMetres(HeightField metres)
 	const float unit = ToUnits(metres, original);
 	ShowUnits(std::move(metres), unit, pixelMetres);
 	renderSettings.heightScale = trueHeightScale * exaggeration;
-	dirty = true;
+	session.MarkDirty();
 	OnMapChanged();
+}
+
+void MapImportSys::PushHistory(mapedit::Step step)
+{
+	const size_t stepBytes = (step.map ? step.map->Size() * sizeof(float) : 0)
+		+ (step.paint ? step.paint->Bytes() : 0)
+		+ (step.plants ? step.plants->Bytes() : 0);
+	if (history.Push(std::move(step))) {
+		historyNote.clear();
+	}
+	else {
+		historyNote = "History off: one step needs " + std::to_string((stepBytes + (1 << 20) - 1) >> 20) + " MB, more than the history memory";
+	}
 }
 
 void MapImportSys::ApplyEdit(HeightField metres, std::optional<float> seaLevel, mapedit::Step before)
@@ -70,7 +83,7 @@ void MapImportSys::SetSeaLevel(std::optional<float> metres, std::optional<float>
 {
 	history.Push({ "Sea level", std::nullopt, before });
 	seaLevelMetres = metres;
-	dirty = true;
+	session.MarkDirty();
 	OnMapChanged();
 }
 
@@ -84,13 +97,15 @@ void MapImportSys::StepHistory(bool redo)
 	HeightField metres = (redo ? history.RedoHoldsMap() : history.UndoHoldsMap()) ? WorkingMetres() : HeightField();
 	std::optional<float> sea = seaLevelMetres;
 	//Moved, not copied (2 bytes a texel); back in place unless the step swapped it
-	biomepaint::Layer paint = std::move(biomePaint);
-	const std::optional<mapedit::Restored> restored = redo ? history.Redo(metres, sea, paint, placedPlants) : history.Undo(metres, sea, paint, placedPlants);
+	biomepaint::Layer paint = std::move(biomes.PaintMutable());
+	const std::optional<mapedit::Restored> restored = redo ? history.Redo(metres, sea, paint, vegetation.PlacedMutable())
+		: history.Undo(metres, sea, paint, vegetation.PlacedMutable());
 	if (!restored || !restored->paint) {
-		biomePaint = std::move(paint);
+		biomes.PaintMutable() = std::move(paint);
 	}
 	if (restored && restored->plants) {
-		PlacedPlantsChanged();
+		vegetation.MarkPlacedUploadStale();
+		session.MarkDirty();
 	}
 	if (!restored) {
 		return;
@@ -102,12 +117,12 @@ void MapImportSys::StepHistory(bool redo)
 	}
 	else if (restored->seaLevel) {
 		//As SetSeaLevel: the map and its units stay, the climate and the rivers follow the sea
-		dirty = true;
+		session.MarkDirty();
 		OnMapChanged();
 	}
 	if (restored->paint) {
-		UsePaint(std::move(paint));
-		dirty = true;
+		biomes.UsePaint(std::move(paint), glm::ivec2(map.GetWidth(), map.GetHeight()));
+		session.MarkDirty();
 	}
 	SetEditStatus((redo ? "Redone: " : "Undone: ") + label, false);
 }
@@ -117,7 +132,7 @@ void MapImportSys::StartEdit(const std::string& label, std::function<void(Height
 	if (Busy() || map.Empty()) {
 		return;
 	}
-	const uint64_t version = mapVersion;
+	const uint64_t version = session.MapVersion();
 	try {
 		editJob.Start([metres = WorkingMetres(), label, operation = std::move(operation), version]() mutable {
 			EditResult result;
@@ -154,7 +169,7 @@ void MapImportSys::FinishEdit(EditResult& result)
 		SetEditStatus(result.label + " failed: " + result.error, true);
 		return;
 	}
-	if (result.version != mapVersion) {
+	if (result.version != session.MapVersion()) {
 		SetEditStatus("Dropped " + result.label + ": the map changed while it ran", true);
 		return;
 	}
@@ -202,7 +217,7 @@ void MapImportSys::Erode()
 		const int width = heights.GetWidth(), height = heights.GetHeight();
 		TextureClass source(width, height, GL_R32F), target(width, height, GL_R32F);
 		source.Upload(heights.Data(), GL_RED, GL_FLOAT);
-		erosion.Erode(erosionConfig, source, target, erosionRuns++);
+		erosion->Erode(erosionConfig, source, target, erosionRuns++);
 		target.Read(GL_RED, GL_FLOAT, static_cast<int>(heights.Size() * sizeof(float)), heights.Data());
 		for (size_t i = 0; i < heights.Size(); i++) {
 			heights[i] /= scale;
@@ -270,7 +285,7 @@ void MapImportSys::EditImGui()
 			ImGui::PopStyleColor();
 		}
 	}
-	SculptImGui();
+	brushes.ImGuiSculpt(Busy());
 
 	ImGui::BeginDisabled(Busy() || erodeRequested);
 	ImGui::SeparatorText("Erosion");
@@ -342,161 +357,13 @@ void MapImportSys::EditImGui()
 		}
 		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			history.Push({ "Sea level", std::nullopt, seaBefore });
-			dirty = true;
+			session.MarkDirty();
 			OnMapChanged();
 		}
 	}
-	RiversImGui();
+	if (hydrology.ImGuiDraw()) {
+		session.MarkDirty();
+		OnMapChanged();
+	}
 	ImGui::EndDisabled();
-}
-
-void MapImportSys::UpdateRivers()
-{
-	if (std::optional<RiverResult> result = riverJob.TryTake()) {
-		//A network of an older map is dropped; mapChanged is set then, so a new one starts below
-		if (result->version == mapVersion && RiversOn()) {
-			riverNetwork = std::make_shared<const hydrology::MapRivers>(std::move(result->rivers));
-			riverMs = result->ms;
-			UploadRiverWater();
-			//Nothing stands in the new water
-			PlantsChanged();
-		}
-	}
-	if (!mapChanged || riverJob.IsRunning()) {
-		return;
-	}
-	mapChanged = false;
-	if (!RiversOn() || map.Empty()) {
-		riverMap.Clear();
-		if (riverNetwork) {
-			PlantsChanged();
-		}
-		riverNetwork.reset();
-		return;
-	}
-	const uint64_t version = mapVersion;
-	try {
-		riverJob.Start([metres = WorkingMetres(), pixel = pixelMetres.x, sea = seaLevelMetres, config = riverConfig, version](const auto& cancel) {
-			RiverResult result;
-			result.version = version;
-			auto start = std::chrono::steady_clock::now();
-			//An exception would come back in future.get() on the main thread and end the app
-			try {
-				result.rivers = hydrology::ComputeOnMap(metres, pixel, sea, config, cancel.get());
-			}
-			catch (const std::bad_alloc&) {
-				result.rivers = hydrology::MapRivers();
-				result.rivers.error = "Not enough memory for the river network";
-			}
-			catch (const std::exception& e) {
-				result.rivers = hydrology::MapRivers();
-				result.rivers.error = std::string("River network failed: ") + e.what();
-			}
-			result.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-			return result;
-		});
-	}
-	catch (const std::bad_alloc&) {
-		auto failed = std::make_shared<hydrology::MapRivers>();
-		failed->error = "Not enough memory for the river network";
-		riverNetwork = std::move(failed);
-		riverMap.Clear();
-	}
-	catch (const std::exception& e) {
-		auto failed = std::make_shared<hydrology::MapRivers>();
-		failed->error = std::string("River network failed: ") + e.what();
-		riverNetwork = std::move(failed);
-		riverMap.Clear();
-	}
-}
-
-void MapImportSys::UploadRiverWater()
-{
-	if (!riverNetwork || !riverNetwork->error.empty()) {
-		riverMap.Clear();
-		return;
-	}
-	std::vector<hydrology::WaterVertex> vertices = riverNetwork->water;
-	const float toUnits = hydrology::mapMetresPerHeight / metresPerUnit;
-	//Heights of the map units the view draws, so the shader gets the slope of what it shows
-	for (hydrology::WaterVertex& v : vertices) {
-		v.level *= toUnits;
-		v.slope *= toUnits;
-		v.foam *= toUnits;
-	}
-	riverMap.Upload(riverNetwork->network, vertices);
-}
-
-void MapImportSys::RiversImGui()
-{
-	ImGui::SeparatorText("Rivers and lakes");
-	bool on = RiversOn();
-	if (ImGui::Checkbox("Rivers and lakes", &on)) {
-		riverConfig.method = on ? rivers::Method::REGION : rivers::Method::NONE;
-		dirty = true;
-		OnMapChanged();
-	}
-	ImGui::SetItemTooltip("Water flowing over the working copy (not carved into it); computed again in the background after every change");
-	if (!on) {
-		return;
-	}
-	rivers::RiverConfig& r = riverConfig;
-	bool changed = false;
-	const int cellSizes[] = { 4, 8, 16, 32 };
-	const char* cellNames[] = { "4", "8", "16", "32" };
-	int cellIndex = 1;
-	for (int i = 0; i < IM_ARRAYSIZE(cellSizes); i++) {
-		cellIndex = cellSizes[i] == r.cellSize ? i : cellIndex;
-	}
-	if (ImGui::Combo("Cell size", &cellIndex, cellNames, IM_ARRAYSIZE(cellNames))) {
-		r.cellSize = cellSizes[cellIndex];
-		//Not used here, but the project file checks it against the cell size (Preset.cpp)
-		r.regionSize = std::clamp(r.regionSize, 16 * r.cellSize, 2048 * r.cellSize);
-		changed = true;
-	}
-	ImGui::SetItemTooltip("Map pixels between samples of the terrain the water flows over");
-	ImGui::SliderFloat("Source area", &r.sourceArea, 1.0e3f, 1.0e7f, "%.3g px^2", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SetItemTooltip("Area that has to drain through a place for a river to start there; less = more rivers");
-	ImGui::SliderFloat("Min half width", &r.minHalfWidth, 0.5f, 32.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SliderFloat("Max half width", &r.maxHalfWidth, 0.5f, 128.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	r.maxHalfWidth = std::max(r.maxHalfWidth, r.minHalfWidth);
-	ImGui::SliderFloat("Meander", &r.meander, 0.0f, 64.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SliderInt("Smoothing", &r.smoothing, 0, 32, "%d", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	//Heights of the network are metres / mapMetresPerHeight
-	float drop = r.surfaceDrop * hydrology::mapMetresPerHeight;
-	if (ImGui::SliderFloat("Surface drop", &drop, 0.0f, 5.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) {
-		r.surfaceDrop = drop / hydrology::mapMetresPerHeight;
-	}
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SetItemTooltip("How far below the terrain of its course the water surface of a river lies");
-	float lakeDepth = r.minLakeDepth * hydrology::mapMetresPerHeight;
-	if (ImGui::SliderFloat("Min lake depth", &lakeDepth, 0.0f, 20.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) {
-		r.minLakeDepth = lakeDepth / hydrology::mapMetresPerHeight;
-	}
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SetItemTooltip("A filled depression deeper than this is a lake");
-	ImGui::SliderFloat("Min lake area", &r.minLakeArea, 0.0f, 1.0e6f, "%.3g px^2", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-	changed |= ImGui::IsItemDeactivatedAfterEdit();
-	ImGui::SetItemTooltip("Smaller lakes are dropped (their place is land); 0 = keep every lake");
-	if (changed) {
-		dirty = true;
-		OnMapChanged();
-	}
-
-	if (riverJob.IsRunning()) {
-		ImGui::TextDisabled("Computing...");
-	}
-	else if (riverNetwork && !riverNetwork->error.empty()) {
-		ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "%s", riverNetwork->error.c_str());
-	}
-	if (riverNetwork && riverNetwork->error.empty()) {
-		const hydrology::Network& n = riverNetwork->network;
-		ImGui::Text("River cells: %d, lakes: %d (%d cells)", n.riverCells, n.lakes, n.lakeCells);
-		ImGui::Text("Computed in %.0f ms (%d x %d cells)", riverMs, n.rivers.GetWidth(), n.rivers.GetHeight());
-	}
 }

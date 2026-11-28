@@ -4,23 +4,21 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 
+#include "AppServices.h"
 #include "FrameMetrics.h"
 #include "Renderer.h"
 #include "Camera.h"
 #include "EditorCamera.h"
-#include "Noise.h"
+#include "ITerrainMode.h"
 #include "LightSource.h"
 #include "Clouds.h"
 #include "Sky.h"
-#include "TerrainMaterials.h"
-#include "VegetationModels.h"
 #include "PanelTabs.h"
 
-#include "NoiseBasedGenerationSys.h"
-#include "TerrainGenerationSys.h"
-#include "MapImportSys.h"
+class MapImportSys;
 
 class TerrainGenApp
 {
@@ -41,11 +39,27 @@ private:
 	//Reads the current drawable area of the window; keeps the last size while minimized
 	void UpdateWindowSize();
 
+	//Initializes the mode if it was not yet; false if that fails
+	bool EnsureReady(int mode);
+	//Makes mode the active one: initializes it on its first activation (false if that fails, the old mode stays), then
+	//OnDeactivate of the old one and OnActivate of the new one
+	bool Activate(int mode);
+	//Index of the Imported map mode in modes
+	static constexpr int mapImportIndex = 2;
+
 private:
-	//SubSystems (owned via unique_ptr so they are destroyed before the GL context in Shutdown)
-	std::unique_ptr<NoiseBasedGenerationSys> noiseGenSys;
-	std::unique_ptr<TerrainGenerationSys> terrainGenSys;
-	std::unique_ptr<MapImportSys> mapImportSys;
+	//Generator, erosion, water, materials and vegetation models shared by the modes; released in Shutdown after the modes
+	AppServices services;
+	//The modes in the order of their buttons (Noise heightmap, TerrainGen, Imported map); owned via unique_ptr so they are destroyed
+	//before the GL context in Shutdown. A mode is initialized on its first activation, Imported map at once (it receives maps
+	//and asks about unsaved changes in every mode)
+	std::array<std::unique_ptr<ITerrainMode>, 3> modes;
+	std::array<bool, 3> modeReady{};
+	ITerrainMode* activeMode = nullptr;
+	//The Imported map mode with its own API (receiving maps, the quit question); also in modes
+	MapImportSys* mapImport = nullptr;
+	//The context passed to the modes this frame
+	RenderContext Context() { return RenderContext{ renderer, camera, light, deltaTime }; }
 
 	//Time variables
 	float deltaTime;
@@ -54,22 +68,12 @@ private:
 	//Performance panel data; holds OpenGL objects, so it is released before the context
 	std::unique_ptr<FrameMetrics> metrics;
 	bool vsync = true;
-	//Textures of the terrain materials, shared by all modes; released before the context like metrics
-	std::unique_ptr<TerrainMaterials> materials;
-	//Vegetation and rock models, loaded in the background; released before the context like metrics
-	std::unique_ptr<VegetationModels> vegetation;
 	//Tabs of the left panel (view, camera, sun, files); the right panel's tabs belong to the mode's subsystem
 	PanelTabs viewPanelTabs;
 
 	//F5 state in the previous frame, so a held key reloads shaders once
 	bool reloadKeyWasDown = false;
 
-	//Map Size variables
-	int width, height;
-	//World units of height 1: heightScale for one map (Noise heightmap, Imported map), worldHeightScale for TerrainGen
-	float heightScale;
-	static constexpr float worldHeightScale = 1024.0f;
-	
 	//Window Layout variables
 	int windowWidth, windowHeight;
 	float rightPanelWidth, topPanelHeight, bottomPanelHeight, leftPanelWidth;
@@ -89,15 +93,4 @@ private:
 	LightSource light;
 	std::unique_ptr<Sky> sky;
 	std::unique_ptr<Clouds> clouds;
-	//true if the active mode shows the 2D map, which has no sky
-	bool FlatView() const;
-	//Zoom of the 2D map of the current mode, nullptr in 3D
-	cameramath::FlatZoom* FlatViewZoom();
-
-	enum class mode
-	{
-		NOISE_HEIGHTMAP,
-		TERRAIN_GEN,
-		MAP_IMPORT
-	} currentMode;
 };

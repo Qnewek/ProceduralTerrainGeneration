@@ -5,22 +5,18 @@
 #include <utility>
 #include <vector>
 
-#include "imgui.h"
-
 #include "ChunkWorld.h"
 #include "GpuErosion.h"
 #include "GpuHeightGenerator.h"
 #include "Camera.h"
-#include "utilities.h"
+#include "ITerrainMode.h"
 #include "LightSource.h"
 #include "TerrainView.h"
-#include "PresetPanel.h"
 #include "ExportPanel.h"
 #include "MapProject.h"
-#include "PlacesPanel.h"
-#include "PackPicker.h"
 #include "PanelTabs.h"
 #include "MapLabels.h"
+#include "WorldPresetsSection.h"
 
 //What has to be done at the next Update, all on the GPU: the noise map (with infinite generation: the chunks), then erosion of the finite map
 struct NoiseRequest {
@@ -31,9 +27,13 @@ struct NoiseRequest {
 	bool Any() const { return noise || resetErosion || erode; }
 };
 
-class NoiseBasedGenerationSys
+class NoiseBasedGenerationSys : public ITerrainMode
 {
 	private:
+		//Map size and world units of height 1 at startup
+		static constexpr int startSize = 250;
+		static constexpr float startHeightScale = 256.0f;
+		AppServices* services = nullptr;
 		//Map size, noise and erosion parameters edited by the UI; generators only read them
 		NoiseMapConfig config;
 
@@ -44,7 +44,8 @@ class NoiseBasedGenerationSys
 		TerrainView view;
 		ChunkWorld chunks;
 		TerrainRenderSettings renderSettings;
-		GpuHeightGenerator gpu;
+		//Shared with the other modes (AppServices), set by Initialize
+		GpuHeightGenerator* gpu = nullptr;
 		//infiniteGeneration as of the last Update
 		bool chunksShown = false;
 		//The noise changed while the chunks were shown, so the finite map needs regenerating
@@ -73,7 +74,7 @@ class NoiseBasedGenerationSys
 		static constexpr int methodCount = 2;
 		ErodedMap eroded[methodCount];
 		TerrainView pipesView;
-		GpuErosion erosion;
+		GpuErosion* erosion = nullptr;		//shared (AppServices)
 		//Both methods erode at once and their maps are shown side by side (state of the editor, not of the config)
 		bool compareMethods = false;
 		//Seed of the next erosion run, so that runs accumulating on one map use different droplets
@@ -100,16 +101,14 @@ class NoiseBasedGenerationSys
 
 		//Replaces the parameters and regenerates the map; an erosion waiting to start is dropped
 		void ApplyConfig(const NoiseMapConfig& loaded);
-		PresetPanel presets{ "presets/noise" };
 		ExportPanel exporter{ "exports" };
 		std::optional<mapproject::Project> sentMap;	//"Send map" pressed, waiting for TakeSentMap
-		PlacesPanel places{ "places/noise.json" };
-		PackPicker packs{ "exports" };
 		//Mode name in export packs
 		static constexpr const char* packMode = "Noise heightmap";
-		//Presets are saved with the map position and loading one with a position moves the map there
-		bool presetPosition = true;
-		void LoadPack(const exportpack::PackSource& source, Camera& camera);
+		//The Presets tab: presets, places and export packs of the mode
+		WorldPresetsSection<NoiseMapConfig> presetsSection{ "presets/noise", "places/noise.json", "exports", packMode,
+			"Saving: the preset also keeps where the map lies (in the infinite world: the map under the camera).\n"
+			"Loading: a preset with a position moves the map there and the camera above it. Off = only the parameters" };
 
 		//Tabs of the right panel and their content
 		PanelTabs generationTabs;
@@ -117,36 +116,40 @@ class NoiseBasedGenerationSys
 		void ErosionImGui();
 	public:
 		NoiseBasedGenerationSys();
-		~NoiseBasedGenerationSys();
+		~NoiseBasedGenerationSys() override;
 
-		bool Initialize(int _width, int _height, float _heightScale);
+		const char* Name() const override { return "Noise heightmap"; }
+		bool Initialize(AppServices& _services) override;
+		//Frees the shared erosion buffers (AppServices::ReleaseCaches)
+		void OnDeactivate() override;
 		//Called every frame before Draw: generates a requested map or the chunks around the camera, then a requested erosion
-		//@param camera - moved to the finite map when infinite generation is turned off
-		void Update(Camera& camera);
+		//(the camera is moved to the finite map when infinite generation is turned off)
+		void Update(RenderContext& context) override;
 
-		void Draw(Renderer& renderer, Camera& camera, LightSource& light);
+		void Draw(RenderContext& context) override;
 		//true while the 2D map is shown instead of the 3D view
-		bool FlatView() const { return renderSettings.map2d; }
+		bool FlatView() const override { return renderSettings.map2d; }
 		//Zoom of the 2D map for the editor camera, nullptr in 3D; the infinite world only zooms inside the area it shows
-		cameramath::FlatZoom* FlatViewZoom()
+		cameramath::FlatZoom* FlatViewZoom() override
 		{
 			renderSettings.flatZoom.fixedFrame = chunksShown;
 			return renderSettings.map2d ? &renderSettings.flatZoom : nullptr;
 		}
 		//Infinite generation shows chunks with part of the view not generated yet
-		bool HoleInView() const { return chunksShown && chunks.HasHoleInView(); }
-		void ReloadShaders() { view.ReloadShader(); pipesView.ReloadShader(); chunks.ReloadShader(); gpu.ReloadShaders(); erosion.ReloadShaders(); }
+		bool HoleInView() const override { return chunksShown && chunks.HasHoleInView(); }
+		void ReloadShaders() override { view.ReloadShader(); pipesView.ReloadShader(); chunks.ReloadShader(); }
 		//Names of the maps shown side by side over the viewport; call inside the ImGui frame, after Draw
-		void ImGuiMapLabels();
+		void ImGuiMapLabels() override;
 		//Right panel: the generation tabs (noise, erosion)
-		void ImGuiRightPanel();
+		void ImGuiRightPanel() override;
 		//Content of the Display, Presets and Saving tabs of the left panel
-		void ImGuiDisplay();
+		void ImGuiDisplay() override;
+		bool HasPresets() const override { return true; }
 		//@param camera - saved with a place, moved by loading one
-		void ImGuiPresets(Camera& camera);
-		void ImGuiSaving();
+		void ImGuiPresets(Camera& camera) override;
+		void ImGuiSaving() override;
 		//A map sent to the Imported map mode from the Saving tab, once
-		std::optional<mapproject::Project> TakeSentMap() { return std::exchange(sentMap, std::nullopt); }
-		void ImGuiOutput();
+		std::optional<mapproject::Project> TakeSentMap() override { return std::exchange(sentMap, std::nullopt); }
+		void ImGuiOutput(const Camera& camera) override;
 };
 

@@ -11,13 +11,17 @@
 #include "imgui.h"
 #include "implot.h"
 
+#include "AppServices.h"
 #include "BiomeSettingsPanel.h"
 #include "ErosionPanel.h"
 #include "NestedSpline.h"
 #include "Preset.h"
+#include "RenderPanels.h"
+#include "RiverSettingsPanel.h"
 #include "SplineSampling.h"
 #include "TerrainMaterials.h"
 #include "VegetationModels.h"
+#include "utilities.h"
 
 TerrainGenerationSys::TerrainGenerationSys() {
 	renderSettings.displayMode = utilities::heightMapMode::TOPOGRAPHICAL;
@@ -25,14 +29,21 @@ TerrainGenerationSys::TerrainGenerationSys() {
 }
 TerrainGenerationSys::~TerrainGenerationSys() {
 }
-bool TerrainGenerationSys::Initialize(int _width, int _height, float _heightScale) {
-	world.width = _width;
-	world.height = _height;
-	renderSettings.heightScale = _heightScale;
+bool TerrainGenerationSys::Initialize(AppServices& _services) {
+	services = &_services;
+	world.width = startSize;
+	world.height = startSize;
+	renderSettings.heightScale = worldHeightScale;
 
-	if (!view.Initialize(world.width, world.height) || !chunks.Initialize() || !gpu.Initialize() || !noisePreview.Initialize() || !gpuErosion.Initialize()) {
+	gpu = services->Generator();
+	gpuErosion = services->Erosion();
+	water = services->Water();
+	if (!gpu || !gpuErosion || !water || !view.Initialize(world.width, world.height) || !chunks.Initialize() || !noisePreview.Initialize()) {
 		return false;
 	}
+	SetMaterialNames(services->MaterialNames());
+	SetVegetationModels(services->Vegetation());
+	terrainMaterials = services->Materials();
 	//OVERLAY holds the eroded copy of the terrain, drawn with the materials of the terrain
 	view.SetOverlaySplat(true);
 
@@ -45,9 +56,15 @@ bool TerrainGenerationSys::Initialize(int _width, int _height, float _heightScal
 
 }
 
-void TerrainGenerationSys::Update(Camera& camera)
+void TerrainGenerationSys::OnDeactivate()
 {
-	gpu.PollMeasure(lastGenerationMs);
+	services->ReleaseCaches();
+}
+
+void TerrainGenerationSys::Update(RenderContext& context)
+{
+	Camera& camera = context.camera;
+	gpu->PollMeasure(lastGenerationMs);
 	exporter.Update();
 	const bool leftInfinite = chunksShown && !infiniteGeneration;
 	chunksShown = infiniteGeneration;
@@ -156,7 +173,7 @@ void TerrainGenerationSys::MeasureLand()
 	}
 	measureLand = false;
 	//Around the middle of the finite map, with the island and biome modifiers as the terrain shown
-	const HeightField sample = gpu.SampleTerrain(world.terrain, MapCenter(), land::sampleSize, land::sampleStep,
+	const HeightField sample = gpu->SampleTerrain(world.terrain, MapCenter(), land::sampleSize, land::sampleStep,
 		glm::ivec2(world.width, world.height), biomesGeneration ? &world.biomes : nullptr);
 	landStats = land::Measure(sample, world.terrain.WaterHeight());
 	landStatsOld = false;
@@ -258,7 +275,7 @@ void TerrainGenerationSys::UpdateRivers(const Camera& camera)
 		config.regionSize, config.cellSize);
 	const glm::vec2 center = riverRegion->center;
 	//Read back in a later frame (up to 2048² floats: a synchronous read stalled the frame at every region jump)
-	gpu.StartSampleTerrain(world.terrain, center, cells, cellSize, glm::ivec2(world.width, world.height), biomesGeneration ? &world.biomes : nullptr,
+	gpu->StartSampleTerrain(world.terrain, center, cells, cellSize, glm::ivec2(world.width, world.height), biomesGeneration ? &world.biomes : nullptr,
 		riverSample);
 	riverSampleInput = { cells, cellSize, world.terrain.WaterHeight(), renderSettings.heightScale / TerrainView::worldUnitsPerTexel,
 		center - glm::vec2(static_cast<float>(cells) * cellSize * 0.5f), center, config };
@@ -279,18 +296,18 @@ void TerrainGenerationSys::UpdateChunks(const Camera& camera)
 	if (chunks.Plan(ChunkWorld::ViewFrom(camera, renderSettings)) == 0) {
 		return;
 	}
-	gpu.BeginMeasure();
+	gpu->BeginMeasure();
 	const RiverInput rivers = Rivers();
 	chunks.GenerateNext([&](const MapArea& area, TextureClass& height, TextureClass* colors, TextureClass* ids, TextureClass* splat) {
 		//The maps of a chunk are generated together, so with biomes one pass gives all of them
 		if (colors && ids) {
-			gpu.GenerateWorld(world.terrain, world.biomes, area, height, *colors, *ids, splat, &rivers);
+			gpu->GenerateWorld(world.terrain, world.biomes, area, height, *colors, *ids, splat, &rivers);
 		}
 		else {
-			gpu.GenerateTerrain(world.terrain, area, height, biomesGeneration ? &world.biomes : nullptr, &rivers);
+			gpu->GenerateTerrain(world.terrain, area, height, biomesGeneration ? &world.biomes : nullptr, &rivers);
 		}
 	});
-	gpu.EndMeasure();
+	gpu->EndMeasure();
 }
 
 void TerrainGenerationSys::GenerateFinite()
@@ -324,24 +341,24 @@ void TerrainGenerationSys::GenerateFinite()
 	if (request.biomes && (!biomeIds || biomeIds->GetWidth() != width || biomeIds->GetHeight() != height)) {
 		biomeIds = std::make_unique<TextureClass>(width, height, GL_R32I);
 	}
-	gpu.BeginMeasure();
+	gpu->BeginMeasure();
 	const RiverInput rivers = Rivers();
 	if (request.terrain && request.biomes && biomesGeneration) {
 		//Both in one pass: the noises and the biome table are evaluated once
-		gpu.GenerateWorld(world.terrain, world.biomes, area, view.LayerTexture(TerrainView::Layer::TERRAIN, width, height),
+		gpu->GenerateWorld(world.terrain, world.biomes, area, view.LayerTexture(TerrainView::Layer::TERRAIN, width, height),
 			view.LayerTexture(TerrainView::Layer::BIOMES, width, height), *biomeIds, &view.SplatTexture(width, height), &rivers);
 	}
 	else {
 		if (request.terrain) {
-			gpu.GenerateTerrain(world.terrain, area, view.LayerTexture(TerrainView::Layer::TERRAIN, width, height), biomesGeneration ? &world.biomes : nullptr,
+			gpu->GenerateTerrain(world.terrain, area, view.LayerTexture(TerrainView::Layer::TERRAIN, width, height), biomesGeneration ? &world.biomes : nullptr,
 				&rivers);
 		}
 		if (request.biomes) {
-			gpu.GenerateBiomes(world.biomes, world.terrain, area, view.LayerTexture(TerrainView::Layer::BIOMES, width, height), *biomeIds,
+			gpu->GenerateBiomes(world.biomes, world.terrain, area, view.LayerTexture(TerrainView::Layer::BIOMES, width, height), *biomeIds,
 				&view.SplatTexture(width, height), &rivers);
 		}
 	}
-	gpu.EndMeasure();
+	gpu->EndMeasure();
 
 	if (request.biomes) {
 		biomeMap.Resize(width, height);
@@ -364,14 +381,14 @@ void TerrainGenerationSys::UpdateErosion()
 		if (const TextureClass* base = view.GetLayerTexture(TerrainView::Layer::TERRAIN)) {
 			//The copy keeps the size of the terrain: a new size regenerates the terrain, which resets erosion
 			TextureClass& copy = view.LayerTexture(TerrainView::Layer::OVERLAY, base->GetWidth(), base->GetHeight());
-			gpuErosion.Erode(world.erosion, eroded.shown ? copy : *base, copy, eroded.runs++);
+			gpuErosion->Erode(world.erosion, eroded.shown ? copy : *base, copy, eroded.runs++);
 			eroded.shown = true;
 			eroded.method = world.erosion.method;
 			eroded.version++;
 			eroded.plantsWanted = true;
 		}
 	}
-	gpuErosion.PollMeasure(eroded.method, eroded.ms);
+	gpuErosion->PollMeasure(eroded.method, eroded.ms);
 	//Biomes turned off without a terrain change (modifyTerrain off): no plants without biomes, as on the map; turning them on requests biomes,
 	//which places the plants of the copy again
 	if (!biomesGeneration && vegetationLayer.HasExtraInstances()) {
@@ -531,7 +548,7 @@ void TerrainGenerationSys::GeneratePreview()
 	const noise::NoiseConfigParameters* edited = EditedNoise();
 	//An invalid size waiting in the UI keeps the previous picture
 	if (edited && showNoisePreview && world.width >= 2 && world.height >= 2 && world.width <= 8192 && world.height <= 8192) {
-		noisePreview.Generate(gpu, *edited, world.width, world.height, mapOffset);
+		noisePreview.Generate(*gpu,*edited, world.width, world.height, mapOffset);
 	}
 }
 
@@ -575,61 +592,15 @@ void TerrainGenerationSys::RequestBiomes()
 
 void TerrainGenerationSys::ImGuiPresets(Camera& camera)
 {
-	std::string error;
-	switch (presets.ImGuiDraw()) {
-	case PresetPanel::Action::SAVE: {
-		const std::optional<glm::ivec2> offset = presetPosition ? std::optional<glm::ivec2>(PlaceOffset(camera)) : std::nullopt;
-		if (preset::Save(presets.SavePath(), world, offset, error)) {
-			presets.ReportSaved();
-		}
-		else {
-			presets.ReportError(error);
-		}
-		break;
-	}
-	case PresetPanel::Action::LOAD: {
-		WorldConfig loaded;
-		std::optional<glm::ivec2> offset;
-		if (preset::Load(presets.LoadPath(), loaded, offset, error)) {
-			ApplyWorld(loaded);
-			if (presetPosition && offset) {
-				GoToMap(*offset, camera);
-			}
-			presets.ReportLoaded();
-		}
-		else {
-			presets.ReportError(error);
-		}
-		break;
-	}
-	case PresetPanel::Action::NONE:
-		break;
-	}
-	ImGui::Checkbox("Map position", &presetPosition);
-	ImGui::SetItemTooltip("Saving: the preset also keeps where the partial map lies (in the infinite world: the map under the camera).\n"
-		"Loading: a preset with a position moves the map there and the camera above it. Off = only the parameters");
-
-	ImGui::SeparatorText("Places");
-	const auto here = [&](const std::string& name) {
-		places::Place place;
-		place.name = name;
-		place.camera = camera.GetPosition() / renderSettings.modelScale;
-		place.yaw = camera.GetYaw();
-		place.pitch = camera.GetPitch();
-		place.mapOffset = PlaceOffset(camera);
-		return place;
-	};
-	if (const std::optional<places::Place> place = places.ImGuiDraw(here)) {
+	WorldPresetsSection<WorldConfig>::Actions actions;
+	actions.apply = [this](const WorldConfig& loaded) { ApplyWorld(loaded); };
+	actions.goToMap = [this](glm::ivec2 offset, Camera& target) { GoToMap(offset, target); };
+	actions.moveMap = [this](glm::ivec2 offset) {
 		if (!infiniteGeneration) {
-			MoveMap(place->mapOffset);
+			MoveMap(offset);
 		}
-		camera.SetView(place->camera * renderSettings.modelScale, place->yaw, place->pitch);
-	}
-
-	ImGui::SeparatorText("Export packs");
-	if (const std::optional<exportpack::PackSource> source = packs.ImGuiDraw()) {
-		LoadPack(*source, camera);
-	}
+	};
+	presetsSection.ImGuiDraw(camera, world, PlaceOffset(camera), renderSettings.modelScale, actions);
 }
 
 void TerrainGenerationSys::GoToMap(glm::ivec2 offset, Camera& camera)
@@ -640,37 +611,12 @@ void TerrainGenerationSys::GoToMap(glm::ivec2 offset, Camera& camera)
 	TerrainView::LookDownAtMap(camera, renderSettings, offset, glm::ivec2(world.width, world.height));
 }
 
-void TerrainGenerationSys::LoadPack(const exportpack::PackSource& source, Camera& camera)
-{
-	if (source.mode != packMode) {
-		packs.ReportError("The pack was made in the " + source.mode + " mode");
-		return;
-	}
-	if (source.generation.empty()) {
-		packs.ReportError("The pack has no generation parameters");
-		return;
-	}
-	if (!preset::ValidMapOffset(source.worldOrigin)) {
-		packs.ReportError("The world position of the pack is out of range");
-		return;
-	}
-	WorldConfig loaded;
-	std::string error;
-	if (!preset::FromJson(source.generation, loaded, error)) {
-		packs.ReportError("Generation parameters: " + error);
-		return;
-	}
-	ApplyWorld(loaded);
-	GoToMap(source.worldOrigin, camera);
-	packs.ReportLoaded();
-}
-
 void TerrainGenerationSys::ApplyWorld(const WorldConfig& loaded)
 {
 	world = loaded;
 
 	samplingResolution = world.terrain.continentalness.resolution;
-	splineDraggedPoint = -1;
+	splineEditor.Reset();
 	changeTerrain = false;
 	biomeEditor.Reset();
 
@@ -681,7 +627,10 @@ void TerrainGenerationSys::ApplyWorld(const WorldConfig& loaded)
 	}
 }
 
-void TerrainGenerationSys::Draw(Renderer& renderer, Camera& camera, LightSource& light) {
+void TerrainGenerationSys::Draw(RenderContext& context) {
+	Renderer& renderer = context.renderer;
+	Camera& camera = context.camera;
+	LightSource& light = context.light;
 	renderSettings.shadows = nullptr;
 	renderSettings.grassRange = 0.0f;
 	mapLabels.Clear();
@@ -700,7 +649,7 @@ void TerrainGenerationSys::Draw(Renderer& renderer, Camera& camera, LightSource&
 		}
 		chunks.Draw(renderer, camera, light, renderSettings);
 		//Last: it reads a copy of everything drawn before
-		water.Draw(chunks, camera, light, renderSettings, world.terrain.WaterHeight() * renderSettings.heightScale, RiverWater());
+		water->Draw(chunks, camera, light, renderSettings, world.terrain.WaterHeight() * renderSettings.heightScale, RiverWater());
 		return;
 	}
 	//The eroded copy next to the map along X, separated by a 5% gap; the 2D view frames both
@@ -742,12 +691,12 @@ void TerrainGenerationSys::Draw(Renderer& renderer, Camera& camera, LightSource&
 		//World XZ of map position (0, 0), where the river network lies: the centre of texel (0, 0) of the map without an offset
 		const glm::vec2 worldTexelOrigin = (-glm::vec2(view.GetMapWidth(), view.GetMapHeight()) * 0.5f + 0.5f) * TerrainView::worldUnitsPerTexel;
 		const float waterLevel = world.terrain.WaterHeight() * renderSettings.heightScale;
-		water.DrawMap(*height, view.GetWorldCorner(), size, worldTexelOrigin, camera, light, renderSettings, waterLevel, view.GetFlatViewMin(),
+		water->DrawMap(*height, view.GetWorldCorner(), size, worldTexelOrigin, camera, light, renderSettings, waterLevel, view.GetFlatViewMin(),
 			view.GetFlatViewMax(), RiverWater());
 		//The sea follows the eroded heights; rivers and lakes keep the levels of the network, shifted with the copy
 		if (erodedHeight) {
 			const glm::vec2 copyShift(shift, 0.0f);
-			water.DrawMap(*erodedHeight, view.GetWorldCorner() + copyShift, size, worldTexelOrigin + copyShift, camera, light, renderSettings, waterLevel,
+			water->DrawMap(*erodedHeight, view.GetWorldCorner() + copyShift, size, worldTexelOrigin + copyShift, camera, light, renderSettings, waterLevel,
 				view.GetFlatViewMin(), view.GetFlatViewMax(), RiverWater());
 		}
 	}
@@ -873,15 +822,24 @@ void TerrainGenerationSys::ImGuiDisplay()
 	utilities::TerrainDetailImGui(s.tessPixels);
 	if (infiniteGeneration) {
 		ImGui::SeparatorText("Infinite generation");
-		chunks.ImGuiDraw();
+		RenderPanels::ChunkWorldSettings(chunks);
 	}
 	else {
 		MapPositionImGui();
 	}
-	water.ImGuiDraw();
+	RenderPanels::WaterSettings(*water);
 	if (infiniteGeneration || partialDetails) {
-		shadows.ImGuiDraw();
+		RenderPanels::ShadowSettings(shadows);
 	}
+}
+
+void TerrainGenerationSys::ImGuiVegetation()
+{
+	//Above the model list of the application
+	ImGui::SeparatorText("Placement");
+	RenderPanels::VegetationSettings(vegetationLayer);
+	RenderPanels::GrassSettings(grass);
+	ImGui::SeparatorText("Models");
 }
 
 void TerrainGenerationSys::MapPositionImGui()
@@ -988,7 +946,8 @@ void TerrainGenerationSys::ImGuiSaving()
 		sentMap = std::move(sent);
 	}
 }
-void TerrainGenerationSys::ImGuiOutput(glm::vec3 pos) {
+void TerrainGenerationSys::ImGuiOutput(const Camera& camera) {
+	const glm::vec3 pos = camera.GetPosition();
 	//Camera in world units before modelScale, like the maps
 	const glm::vec2 position = glm::vec2(pos.x, pos.z) / renderSettings.modelScale;
 	int id = -1;
@@ -996,7 +955,7 @@ void TerrainGenerationSys::ImGuiOutput(glm::vec3 pos) {
 		ImGui::Text("Last generation (GPU): %.2f ms (up to %d chunks of %dx%d)", lastGenerationMs, ChunkWorld::maxChunksPerFrame, ChunkWorld::chunkSize, ChunkWorld::chunkSize);
 		ImGui::Text("Chunks: %d drawn of %d in range, %d cached, %d waiting", chunks.GetVisibleCount(), chunks.GetInRangeCount(), chunks.GetCachedCount(), chunks.GetPendingCount());
 		ImGui::Text("Coarsest level in view: %d (1 sample per %d texels)", chunks.GetCoarsestLevel(), 1 << chunks.GetCoarsestLevel());
-		chunks.ImGuiUpdateTimes();
+		RenderPanels::ChunkWorldUpdateTimes(chunks);
 		id = chunks.BiomeAt(position);
 	}
 	else {
@@ -1057,7 +1016,7 @@ void TerrainGenerationSys::NoisePreviewImGui(const noise::NoiseConfigParameters&
 		RequestPreview();
 	}
 	if (showNoisePreview) {
-		noisePreview.ImGuiDraw();
+		RenderPanels::NoisePreviewImage(noisePreview);
 	}
 }
 
@@ -1211,17 +1170,9 @@ void TerrainGenerationSys::RiversEditor()
 
 	if (r.method == rivers::Method::REGION) {
 		ImGui::SeparatorText("Region");
-		const int cellSizes[] = { 4, 8, 16, 32 };
-		const char* cellNames[] = { "4", "8", "16", "32" };
-		int cellIndex = 1;
-		for (int i = 0; i < IM_ARRAYSIZE(cellSizes); i++) {
-			cellIndex = cellSizes[i] == r.cellSize ? i : cellIndex;
-		}
-		if (ImGui::Combo("Cell size", &cellIndex, cellNames, IM_ARRAYSIZE(cellNames))) {
-			r.cellSize = cellSizes[cellIndex];
-			changed = true;
-		}
-		ImGui::SetItemTooltip("Map texels between samples of the terrain the water flows over");
+		//Heights and lengths of the terrain: the network is in texels and terrain heights
+		const riverpanel::Units units;
+		changed |= riverpanel::CellSize(r, units);
 		//Region between 16 and 2048 cells (Preset.cpp)
 		int regionSize = r.regionSize;
 		if (ImGui::SliderInt("Region size", &regionSize, 16 * r.cellSize, 2048 * r.cellSize, "%d texels", ImGuiSliderFlags_Logarithmic)) {
@@ -1246,22 +1197,7 @@ void TerrainGenerationSys::RiversEditor()
 		}
 
 		ImGui::SeparatorText("Rivers");
-		changed |= ImGui::SliderFloat("Source area", &r.sourceArea, 1.0e4f, 1.0e7f, "%.3g texels^2", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		ImGui::SetItemTooltip("Area that has to drain through a place for a river to start there; less = more rivers");
-		changed |= ImGui::SliderFloat("Min half width", &r.minHalfWidth, 0.5f, 32.0f, "%.1f texels", ImGuiSliderFlags_AlwaysClamp);
-		changed |= ImGui::SliderFloat("Max half width", &r.maxHalfWidth, 0.5f, 128.0f, "%.1f texels", ImGuiSliderFlags_AlwaysClamp);
-		r.maxHalfWidth = std::max(r.maxHalfWidth, r.minHalfWidth);
-		ImGui::SetItemTooltip("Rivers widen with the square root of the drained area, from the min at the source up to this");
-		changed |= ImGui::SliderFloat("Meander", &r.meander, 0.0f, 64.0f, "%.1f texels", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SetItemTooltip("Amplitude of the bends added to the course");
-		changed |= ImGui::SliderInt("Smoothing", &r.smoothing, 0, 32, "%d", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SetItemTooltip("Passes smoothing the staircase of the sampling grid out of the courses");
-		changed |= ImGui::SliderFloat("Surface drop", &r.surfaceDrop, 0.0f, 0.02f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SetItemTooltip("How far below the terrain of its course the water surface lies");
-		changed |= ImGui::SliderFloat("Min lake depth", &r.minLakeDepth, 0.0f, 0.05f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SetItemTooltip("A filled depression deeper than this is a lake; rivers cross lakes without a channel");
-		changed |= ImGui::SliderFloat("Min lake area", &r.minLakeArea, 0.0f, 1.0e6f, "%.3g texels^2", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		ImGui::SetItemTooltip("Smaller lakes are dropped (their place is land); 0 = keep every lake");
+		changed |= riverpanel::NetworkSettings(r, units);
 
 		ImGui::SeparatorText("Network");
 		if (riverJob.IsRunning() || riverSample.Pending()) {
@@ -1271,8 +1207,7 @@ void TerrainGenerationSys::RiversEditor()
 			ImGui::TextDisabled("Not computed yet");
 		}
 		if (riverMap.Ready()) {
-			ImGui::Text("River cells: %d, lakes: %d (%d cells)", riverCells, lakeCount, lakeCells);
-			ImGui::Text("Computed in %.0f ms (%d x %d cells)", riverMs, riverMap.Size().x, riverMap.Size().y);
+			riverpanel::NetworkStats(riverCells, lakeCount, lakeCells, riverMs, riverMap.Size());
 		}
 	}
 	else {
@@ -1335,7 +1270,7 @@ void TerrainGenerationSys::SplineEditor()
 		}
 		if (utilities::ImGuiButtonWrapper(name, editedSplineComponent == component)) {
 			editedSplineComponent = component;
-			splineDraggedPoint = -1;
+			splineEditor.Reset();
 		}
 		if (layered && component == WorldGenParameter::WEIRDNESS) {
 			ImGui::SetItemTooltip("Shape of mountains from weirdness: low = valleys, high = peaks.\n"
@@ -1353,14 +1288,6 @@ void TerrainGenerationSys::SplineEditor()
 	ImGui::SetItemTooltip("Cubic: a smooth curve through the points, which can bend past them.\nOff: straight segments between the points");
 	ImGui::TextDisabled("Drag a point, double-click to add one, right-click a point to remove it");
 
-	const double xmin = -1.0, xmax = 1.0;
-	//Points stay in [0, 1]; the view shows a little more, where a cubic curve can overshoot
-	const double ymin = 0.0, ymax = 1.0;
-	//Distance in pixels at which the mouse picks a point
-	const float pickRadius = 10.0f;
-	//Smallest distance in x between neighbouring points, keeps x strictly ascending
-	const double minGap = 0.01;
-
 	//What the axes mean depends on the method: LAYERED gives each spline its own role
 	const char* xLabel = "Continentalness";
 	const char* yLabel = layered ? "Base height" : "Height factor";
@@ -1372,76 +1299,5 @@ void TerrainGenerationSys::SplineEditor()
 		xLabel = layered ? "Weirdness (valleys -> peaks)" : "Weirdness";
 		yLabel = layered ? "Mountain shape" : "Height factor";
 	}
-	if (ImPlot::BeginPlot("##plot", ImVec2(-1, 320), ImPlotFlags_NoMenus | ImPlotFlags_NoLegend)) {
-		ImPlot::SetupAxis(ImAxis_X1, xLabel, ImPlotAxisFlags_Lock);
-		ImPlot::SetupAxis(ImAxis_Y1, yLabel, ImPlotAxisFlags_Lock);
-		ImPlot::SetupAxisLimits(ImAxis_X1, xmin, xmax, ImGuiCond_Always);
-		ImPlot::SetupAxisLimits(ImAxis_Y1, ymin - 0.1, ymax + 0.1, ImGuiCond_Always);
-
-		//The curve the generation uses, sampled the same way as for the GPU
-		constexpr int curveSamples = 256;
-		const std::vector<float> curve = SampleSpline(spline, curveSamples);
-		std::vector<float> curveX(curveSamples);
-		for (int i = 0; i < curveSamples; i++) {
-			curveX[i] = -1.0f + 2.0f * i / (curveSamples - 1);
-		}
-		ImPlot::PlotLine("Spline", curveX.data(), curve.data(), curveSamples);
-		ImPlot::PlotScatter("Points", spline.x.data(), spline.y.data(), static_cast<int>(spline.x.size()));
-
-		const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
-		const ImVec2 mousePixels = ImGui::GetMousePos();
-		//Point under the mouse, -1 if none; picked in pixels, since the axes have different scales
-		int hovered = -1;
-		if (ImPlot::IsPlotHovered()) {
-			for (int i = 0; i < static_cast<int>(spline.x.size()); i++) {
-				const ImVec2 p = ImPlot::PlotToPixels(spline.x[i], spline.y[i]);
-				const float dx = p.x - mousePixels.x, dy = p.y - mousePixels.y;
-				if (dx * dx + dy * dy <= pickRadius * pickRadius) {
-					hovered = i;
-					break;
-				}
-			}
-		}
-		const int last = static_cast<int>(spline.x.size()) - 1;
-
-		if (splineDraggedPoint == -1 && hovered != -1 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			splineDraggedPoint = hovered;
-		}
-		if (splineDraggedPoint != -1) {
-			if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && splineDraggedPoint <= last) {
-				//The end points stay at -1 and 1, so the spline covers the whole noise range
-				if (splineDraggedPoint != 0 && splineDraggedPoint != last) {
-					spline.x[splineDraggedPoint] = std::clamp(mouse.x, spline.x[splineDraggedPoint - 1] + minGap, spline.x[splineDraggedPoint + 1] - minGap);
-				}
-				spline.y[splineDraggedPoint] = std::clamp(mouse.y, ymin, ymax);
-				changeTerrain = true;
-			}
-			else {
-				splineDraggedPoint = -1;
-			}
-		}
-		else if (hovered != -1 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-			//The end points and the minimum of 3 points stay
-			if (hovered != 0 && hovered != last && spline.x.size() > 3) {
-				spline.x.erase(spline.x.begin() + hovered);
-				spline.y.erase(spline.y.begin() + hovered);
-				changeTerrain = true;
-			}
-		}
-		else if (hovered == -1 && ImPlot::IsPlotHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-			//Inserted where it keeps x ascending, if there is room next to the neighbours
-			const auto next = std::upper_bound(spline.x.begin(), spline.x.end(), mouse.x);
-			if (next != spline.x.begin() && next != spline.x.end() && mouse.x - *(next - 1) >= minGap && *next - mouse.x >= minGap) {
-				const auto index = next - spline.x.begin();
-				spline.x.insert(next, mouse.x);
-				spline.y.insert(spline.y.begin() + index, std::clamp(mouse.y, ymin, ymax));
-				changeTerrain = true;
-			}
-		}
-
-		if (splineDraggedPoint != -1 || hovered != -1) {
-			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-		}
-		ImPlot::EndPlot();
-	}
+	changeTerrain |= splineEditor.Draw(spline, xLabel, yLabel);
 }

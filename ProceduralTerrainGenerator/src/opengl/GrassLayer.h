@@ -30,8 +30,6 @@ public:
 	//Places and draws the blades of this frame, within the bounds of the chunks if they have them; nothing in the 2D map
 	void Draw(const ChunkWorld& chunks, Camera& camera, const LightSource& light, const TerrainRenderSettings& settings,
 		const TerrainMaterials& materials);
-	//Settings and statistics, in the Vegetation tab
-	void ImGuiDraw();
 	bool ReloadShader();
 
 	void SetEnabled(bool on) { enabled = on; }
@@ -49,6 +47,9 @@ public:
 	static constexpr GLuint bladeVertices = 9;
 
 private:
+	//Settings and statistics, in the Vegetation tab (RenderPanels::GrassSettings)
+	friend struct RenderPanels;
+
 	bool Initialize();
 	void PollStatsRing();
 

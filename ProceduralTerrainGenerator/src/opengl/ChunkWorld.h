@@ -46,8 +46,6 @@ public:
 	bool Initialize();
 	//Rebuilds the shaders from their source files and regenerates the chunks
 	bool ReloadShader();
-	//Level of detail settings
-	void ImGuiDraw();
 
 	//Every chunk has to be generated again; old contents stay shown until replaced.
 	//Starts measuring how long the view takes to show the change
@@ -129,10 +127,12 @@ public:
 	int GetCoarsestLevel() const { return coarsestLevel; }
 	//Part of the view has nothing to draw: a chunk in view has neither its own maps nor a generated replacement
 	bool HasHoleInView() const { return holeInView; }
-	//Output panel: time from the last change (Invalidate) until every chunk drawn showed it, and until no chunk in view waited (full detail)
-	void ImGuiUpdateTimes() const;
 
 private:
+	//Level of detail settings and the time from the last change (Invalidate) until every chunk drawn showed it, and until no chunk
+	//in view waited (full detail): RenderPanels::ChunkWorldSettings / ChunkWorldUpdateTimes
+	friend struct RenderPanels;
+
 	struct Chunk {
 		int level = 0;
 		glm::ivec2 coord = glm::ivec2(0);	//in chunks of its level

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -107,4 +108,61 @@ TEST_CASE("Core pipelines respect pre-cancelled tokens")
 	std::string error;
 	CHECK_FALSE(mapproject::Serialize(project, serialized, error, &cancelled));
 	CHECK(error == "Cancelled");
+}
+
+TEST_CASE("GenerationJob default state, single take, restart cancellation, and move-only results")
+{
+	GenerationJob<int> empty;
+	CHECK_FALSE(empty.IsRunning());
+	CHECK_FALSE(empty.TryTake().has_value());
+	empty.Cancel();
+	CHECK_FALSE(IsCancelled(nullptr));
+
+	empty.Start([] { return 123; });
+	std::optional<int> first;
+	while (!first) {
+		first = empty.TryTake();
+		if (!first) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	CHECK(*first == 123);
+	CHECK_FALSE(empty.IsRunning());
+	CHECK_FALSE(empty.TryTake().has_value());
+
+	std::atomic<bool> started = false;
+	std::atomic<bool> sawCancel = false;
+	empty.Start([&](const CancelToken& cancel) {
+		started.store(true);
+		while (!IsCancelled(cancel.get())) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		sawCancel.store(true);
+		return 1;
+	});
+	while (!started.load()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	empty.Start([] { return 2; });
+	CHECK(sawCancel.load());
+	std::optional<int> second;
+	while (!second) {
+		second = empty.TryTake();
+		if (!second) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	CHECK(*second == 2);
+
+	GenerationJob<std::unique_ptr<int>> moveOnly;
+	moveOnly.Start([] { return std::make_unique<int>(55); });
+	std::optional<std::unique_ptr<int>> ptr;
+	while (!ptr) {
+		ptr = moveOnly.TryTake();
+		if (!ptr) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	REQUIRE(*ptr != nullptr);
+	CHECK(**ptr == 55);
 }
