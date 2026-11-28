@@ -2,7 +2,6 @@
 
 in vec3 FragPos;
 in vec3 aColor;
-in vec3 aNormal;
 in float Height;
 in vec3 TerrainPos;
 in vec2 MapCoord;
@@ -18,17 +17,17 @@ uniform mat4 model;         //model[0][0] = modelScale (as in the TES)
 uniform int displayMode;    //values of utilities::heightMapMode; the colors of the other modes come from the TES
 //Share of every material (GpuHeightGenerator::GenerateBiomes): material m in layer m / 4, channel m % 4.
 //Without it (no biomes) the TEXTURED mode draws previewMaterial
-uniform sampler2DArray splatMap;
+layout(binding = UNIT_SPLAT) uniform sampler2DArray splatMap;
 uniform bool useSplat;
 //World units around the camera with blades of grass (GrassLayer), 0 = none: the ground under them gets less light
 uniform float grassRange;
 uniform float grassShade;   //strength of that for the density and height of the blades, 0–1
 //Normal per pixel from the surface map (the TES one is interpolated between vertices, which blurs distant, sparsely tessellated terrain)
-uniform sampler2D surfaceMap;
+layout(binding = UNIT_SURFACE) uniform sampler2D surfaceMap;
 //Biome colors per pixel too (mode 3)
-uniform sampler2D biomeMap;
+layout(binding = UNIT_BIOME_COLORS) uniform sampler2D biomeMap;
 //Land cover classes (mode 7, Imported map): the class code of every texel and the color of every code (TerrainView::SetLandCover)
-uniform usampler2D landCoverMap;
+layout(binding = UNIT_LAND_COVER) uniform usampler2D landCoverMap;
 uniform bool useLandCover;
 uniform vec3 landCoverColors[256];
 uniform mat3 normalMatrix;
@@ -40,6 +39,7 @@ uniform float heightScale;
 #include "../common/materials.glsl"
 #include "../common/shadow.glsl"
 #include "../common/light.glsl"
+#include "../common/brdf.glsl"
 
 const int MODE_BIOMES = 3;
 const int MODE_TEXTURED = 6;
@@ -59,72 +59,93 @@ vec3 landCoverColor()
 const float MIN_MATERIAL_WEIGHT = 0.01;
 //Most materials sampled per pixel
 const int SAMPLED_MATERIALS = 4;
+const int SPLAT_LAYERS = MAX_MATERIALS / 4;
+
+//Shares of the materials under the pixel from the splat map (material m in layer m / 4, channel m % 4), read once for the textured
+//surface and the grass cover; layers past materialCount are not read. Call in uniform control flow (implicit derivatives)
+void readSplat(out vec4 splat[SPLAT_LAYERS])
+{
+    for (int l = 0; l < SPLAT_LAYERS; l++) {
+        splat[l] = l * 4 < materialCount ? texture(splatMap, vec3(MapCoord, l)) : vec4(0.0);
+    }
+}
+
+//Share of material m in the splat map; 0 past materialCount and below MIN_MATERIAL_WEIGHT
+float splatShare(vec4 splat[SPLAT_LAYERS], int m)
+{
+    float share = splat[m >> 2][m & 3];
+    return m < materialCount && share >= MIN_MATERIAL_WEIGHT ? share : 0.0;
+}
+
+//Share of its weight every material hands over to its cliff material on a slope of this angle to the horizontal (radians)
+float cliffShare(float slope)
+{
+    //Not step(): the isoline uniform "step" hides the built-in function in this shader
+    return cliffSlopeEnd > cliffSlopeStart ? smoothstep(cliffSlopeStart, cliffSlopeEnd, slope) : (slope >= cliffSlopeStart ? 1.0 : 0.0);
+}
 
 //Surface of the TEXTURED mode:
 //1. weights of the materials from the splat map (biomes), or previewMaterial alone
 //2. cliffs: on slopes between cliffSlopeStart and cliffSlopeEnd each material hands its weight over to its cliff material
 //3. the SAMPLED_MATERIALS strongest materials, mixed by height-based blending (score = weight + heightInfluence * texture height,
 //   only materials within blendDepth of the best score show), or by their weights if blendDepth is 0
-void texturedSurface(SurfaceSampling p, out vec3 albedo, out vec3 normal, out float occlusion, out float roughness)
+//@param splat - readSplat (zeros without a splat map); cliff - cliffShare of the surface normal
+void texturedSurface(SurfaceSampling p, vec4 splat[SPLAT_LAYERS], float cliff, out vec3 albedo, out vec3 normal, out float occlusion,
+    out float roughness)
 {
     vec3 surfaceNormal = p.normal;
     float w[MAX_MATERIALS];
     float total = 0.0;
     for (int m = 0; m < MAX_MATERIALS; m++) {
-        w[m] = 0.0;
-    }
-    if (useSplat) {
-        for (int l = 0; l < MAX_MATERIALS / 4; l++) {
-            vec4 shares = texture(splatMap, vec3(MapCoord, l));
-            for (int c = 0; c < 4; c++) {
-                int m = l * 4 + c;
-                if (m < materialCount && shares[c] >= MIN_MATERIAL_WEIGHT) {
-                    w[m] = shares[c];
-                    total += shares[c];
-                }
-            }
-        }
+        w[m] = useSplat ? splatShare(splat, m) : 0.0;
+        total += w[m];
     }
     if (total <= 0.0) {
-        w[clamp(previewMaterial, 0, materialCount - 1)] = 1.0;
+        int preview = clamp(previewMaterial, 0, materialCount - 1);
+        int target = int(materialParams[preview].y);
+        w[preview] = 1.0;
+        if (cliff > 0.0 && target != preview) {
+            w[preview] -= cliff;
+            w[target] += cliff;
+        }
     }
-
-    //Moved from a copy, so weight handed to a cliff material is not handed on again
-    float slope = acos(clamp(surfaceNormal.y, -1.0, 1.0));
-    //Not step(): the isoline uniform "step" hides the built-in function in this shader
-    float cliff = cliffSlopeEnd > cliffSlopeStart ? smoothstep(cliffSlopeStart, cliffSlopeEnd, slope) : (slope >= cliffSlopeStart ? 1.0 : 0.0);
-    if (cliff > 0.0) {
-        float before[MAX_MATERIALS] = w;
+    //The weight moved is the share in the splat map, so weight handed to a cliff material is not handed on again
+    else if (cliff > 0.0) {
         for (int m = 0; m < materialCount; m++) {
             int target = int(materialParams[m].y);
-            if (before[m] > 0.0 && target != m) {
-                float moved = before[m] * cliff;
+            float share = splatShare(splat, m);
+            if (share > 0.0 && target != m) {
+                float moved = share * cliff;
                 w[m] -= moved;
                 w[target] += moved;
             }
         }
     }
 
-    //The strongest materials, renormalized
+    //The strongest materials, renormalized: one pass keeping them sorted by weight (on ties the lower id first)
     int ids[SAMPLED_MATERIALS];
     float weights[SAMPLED_MATERIALS];
-    float chosenTotal = 0.0;
     for (int i = 0; i < SAMPLED_MATERIALS; i++) {
         ids[i] = 0;
         weights[i] = 0.0;
-        int best = -1;
-        for (int m = 0; m < materialCount; m++) {
-            if (w[m] >= MIN_MATERIAL_WEIGHT && (best < 0 || w[m] > w[best])) {
-                best = m;
-            }
+    }
+    for (int m = 0; m < materialCount; m++) {
+        float x = w[m];
+        if (x < MIN_MATERIAL_WEIGHT || x <= weights[SAMPLED_MATERIALS - 1]) {
+            continue;
         }
-        if (best < 0) {
-            break;
+        int i = SAMPLED_MATERIALS - 1;
+        while (i > 0 && x > weights[i - 1]) {
+            weights[i] = weights[i - 1];
+            ids[i] = ids[i - 1];
+            i--;
         }
-        ids[i] = best;
-        weights[i] = w[best];
-        chosenTotal += w[best];
-        w[best] = 0.0;
+        weights[i] = x;
+        ids[i] = m;
+    }
+    float chosenTotal = 0.0;
+    for (int i = 0; i < SAMPLED_MATERIALS; i++) {
+        chosenTotal += weights[i];
     }
     if (chosenTotal <= 0.0) {
         int fallback = -1;
@@ -188,39 +209,22 @@ void texturedSurface(SurfaceSampling p, out vec3 albedo, out vec3 normal, out fl
 
 //Share of the ground under blades of grass: material weights from the splat map times their grass, with the weight that steep
 //slopes hand over to cliff materials (as texturedSurface does) taking the grass of the cliff material. 0 without biomes
-//(GrassLayer grows blades only from the splat map)
-float grassCover(vec3 surfaceNormal)
+//(GrassLayer grows blades only from the splat map; the caller checks useSplat)
+//@param splat - readSplat; cliff - cliffShare of the surface normal
+float grassCover(vec4 splat[SPLAT_LAYERS], float cliff)
 {
-    if (!useSplat) {
-        return 0.0;
-    }
-    float slope = acos(clamp(surfaceNormal.y, -1.0, 1.0));
-    float cliff = cliffSlopeEnd > cliffSlopeStart ? smoothstep(cliffSlopeStart, cliffSlopeEnd, slope) : (slope >= cliffSlopeStart ? 1.0 : 0.0);
     float cover = 0.0;
     float total = 0.0;
-    for (int l = 0; l < MAX_MATERIALS / 4; l++) {
-        vec4 shares = texture(splatMap, vec3(MapCoord, l));
-        for (int c = 0; c < 4; c++) {
-            int m = l * 4 + c;
-            if (m < materialCount && shares[c] >= MIN_MATERIAL_WEIGHT) {
-                int target = int(materialParams[m].y);
-                float grass = target != m ? mix(materialParams[m].z, materialParams[target].z, cliff) : materialParams[m].z;
-                cover += shares[c] * grass;
-                total += shares[c];
-            }
+    for (int m = 0; m < materialCount; m++) {
+        float share = splatShare(splat, m);
+        if (share > 0.0) {
+            int target = int(materialParams[m].y);
+            float grass = target != m ? mix(materialParams[m].z, materialParams[target].z, cliff) : materialParams[m].z;
+            cover += share * grass;
+            total += share;
         }
     }
     return total > 0.0 ? clamp(cover / total, 0.0, 1.0) : 0.0;
-}
-
-//Blinn-Phong highlight of the sun, sharper and stronger on smooth surfaces (wet sand, polished rock, snow crust);
-//most terrain materials are rough, so it stays a faint sheen there
-float sunSpecular(vec3 n, vec3 toLight, vec3 toViewer, float roughness)
-{
-    float smoothness = 1.0 - roughness;
-    float shininess = exp2(1.0 + 10.0 * smoothness);
-    vec3 h = normalize(toLight + toViewer);
-    return specularStrength * smoothness * pow(max(dot(n, h), 0.0), shininess);
 }
 
 void main()
@@ -238,15 +242,33 @@ void main()
     //Ground under blades of grass, in the modes that show the surface (not in the analysis ones); fades out where the blades
     //get shorter (grass_compute.shader), by the same horizontal distance
     float grass = 0.0;
-    if (grassRange > 0.0 && (textured || displayMode == MODE_BIOMES)) {
+    bool grassOn = grassRange > 0.0 && (textured || displayMode == MODE_BIOMES);
+    //The splat map and the slope once for both the materials and the grass (all conditions are uniforms: uniform control flow)
+    vec4 splat[SPLAT_LAYERS];
+    float slope = 0.0;
+    float cliff = 0.0;
+    if (textured || grassOn) {
+        if (useSplat) {
+            readSplat(splat);
+        }
+        else {
+            for (int l = 0; l < SPLAT_LAYERS; l++) {
+                splat[l] = vec4(0.0);
+            }
+        }
+        //Angle to the vertical, once for the cliffs, the grass and the triplanar projection of the materials
+        slope = acos(clamp(norm.y, -1.0, 1.0));
+        cliff = cliffShare(slope);
+    }
+    if (grassOn && useSplat) {
         float flatDistance = length((viewPos - FragPos).xz) / model[0][0];
         float fade = 1.0 - smoothstep(0.8 * grassRange, grassRange, flatDistance);
-        grass = fade > 0.0 ? grassCover(norm) * fade * grassShade : 0.0;
+        grass = fade > 0.0 ? grassCover(splat, cliff) * fade * grassShade : 0.0;
     }
     if (textured) {
         //displayMode is uniform, so the derivatives inside surfaceSampling are taken in uniform control flow
         float viewDistance = length(viewPos - FragPos) / model[0][0];
-        texturedSurface(surfaceSampling(TerrainPos, norm, viewDistance), baseColor, norm, occlusion, roughness);
+        texturedSurface(surfaceSampling(TerrainPos, norm, slope, viewDistance), splat, cliff, baseColor, norm, occlusion, roughness);
     }
     else if (step > 0.0 && bandWidth > 0.0) {
         float modHeight = mod(Height, step);
@@ -267,7 +289,8 @@ void main()
         ambient *= 1.0 - grass * 0.4;
         result = (ambient * occlusion + sunlight * diff) * baseColor;
         if (textured && diff > 0.0) {
-            result += sunlight * diff * sunSpecular(norm, light.direction, normalize(viewPos - FragPos), roughness);
+            //Most terrain materials are rough, so the highlight stays a faint sheen there
+            result += sunlight * diff * (specularStrength * blinnPhongSpecular(norm, light.direction, normalize(viewPos - FragPos), roughness));
         }
     }
 

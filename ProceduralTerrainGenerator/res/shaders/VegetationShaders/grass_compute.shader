@@ -2,8 +2,12 @@
 //Blades of grass around the camera on one ground chunk (GrassLayer). Every map texel (1 m²) has slots candidate blades at positions hashed
 //from the texel and the slot, so a blade stays where it is from frame to frame. A blade grows if its random number is below the density:
 //the grass share of the materials of the splat map (TerrainMaterial::grass), less on cliffs, thinned with distance. Kept blades in the view
-//are appended to the blade buffer; the instance count of the draw command is the counter
+//are appended to the blade buffer; the instance count of the draw command is the counter.
+//Dispatched over the region: x = slot of a texel of a row (regionSize.x * slots), y = row (regionSize.y), so no dimension of the dispatch
+//gets near the 65535 groups OpenGL guarantees
 layout(local_size_x = 64) in;
+
+#include "../common/bindings.glsl"
 
 struct Blade {
     vec4 positionHeight;    //xyz = base (world units before modelScale), w = height
@@ -12,13 +16,13 @@ struct Blade {
     uint color;             //packUnorm4x8(rgb, random)
     float lean;
 };
-layout(std430, binding = 0) writeonly buffer Blades { Blade blades[]; };
+layout(std430, binding = SSBO_BLADES) writeonly buffer Blades { Blade blades[]; };
 //DrawArraysIndirectCommand: count, instanceCount (the counter), first, baseInstance
-layout(std430, binding = 1) buffer Command { uint vertexCount; uint bladeCount; uint first; uint baseInstance; };
+layout(std430, binding = SSBO_BLADE_COMMAND) buffer Command { uint vertexCount; uint bladeCount; uint first; uint baseInstance; };
 
-uniform sampler2D heightMap;
-uniform sampler2D surfaceMap;
-uniform sampler2DArray splatMap;
+layout(binding = UNIT_GRASS_HEIGHT) uniform sampler2D heightMap;
+layout(binding = UNIT_GRASS_SURFACE) uniform sampler2D surfaceMap;
+layout(binding = UNIT_GRASS_SPLAT) uniform sampler2DArray splatMap;
 
 uniform int textureSize;        //of the chunk maps
 uniform ivec2 firstTexel;       //map texel of texel (0, 0) of the maps
@@ -68,13 +72,14 @@ bool outsideFrustum(vec3 center, float radius)
 
 void main()
 {
-    uint index = gl_GlobalInvocationID.x;
+    uint column = gl_GlobalInvocationID.x;
+    uint row = gl_GlobalInvocationID.y;
     uint perRow = uint(regionSize.x * slots);
-    if (index >= perRow * uint(regionSize.y) || bladeCount >= capacity) {
+    if (column >= perRow || row >= uint(regionSize.y) || bladeCount >= capacity) {
         return;
     }
-    int slot = int(index % uint(slots));
-    ivec2 texel = regionMin + ivec2(int(index % perRow) / slots, int(index / perRow));
+    int slot = int(column % uint(slots));
+    ivec2 texel = regionMin + ivec2(int(column) / slots, int(row));
 
     uint state = hash(uint(texel.x) * 73856093U ^ uint(texel.y) * 19349663U ^ uint(slot) * 83492791U);
     vec2 mapPosition = vec2(texel) + vec2(random(state), random(state)) - 0.5;

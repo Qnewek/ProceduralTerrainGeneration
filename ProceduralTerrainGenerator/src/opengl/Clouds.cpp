@@ -8,7 +8,13 @@
 
 namespace {
 	constexpr int shapeSize = 128, detailSize = 32, weatherSize = 512;
-	constexpr int shapeNoiseUnit = 11, detailNoiseUnit = 12, depthUnit = 13;
+	constexpr int shapeNoiseUnit = binding::unit::cloudShape, detailNoiseUnit = binding::unit::cloudDetail, depthUnit = binding::unit::cloudDepth;
+	constexpr int historyUnit = binding::unit::cloudHistory;
+
+	bool AboveBase(const Camera& camera, const LightSource& light)
+	{
+		return camera.GetPosition().y / light.GetCloudWind().z >= light.GetCloudLayer().x;
+	}
 
 	GLuint MakeTexture(GLenum target, GLenum format, int size, GLint wrap)
 	{
@@ -154,7 +160,7 @@ void Clouds::March(Camera& camera, const LightSource& light, bool limitByDepth, 
 		glBindImageTexture(0, history.color[next], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
 		glBindImageTexture(1, history.raw, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
 		glBindImageTexture(2, history.distance, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-		glBindTextureUnit(shapeNoiseUnit, history.color[history.current]);
+		glBindTextureUnit(historyUnit, history.color[history.current]);
 		glDispatchCompute(groups.x, groups.y, 1);
 		glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
 		history.current = next;
@@ -174,6 +180,12 @@ bool Clouds::RenderSky(Camera& camera, const LightSource& light)
 		return false;
 	}
 	frameIndex++;
+	//The cloud shadows of everything drawn this frame need it, also when the sky gets no clouds
+	glBindTextureUnit(weatherUnit, weather);
+	//At or above the base DrawOver marches the whole screen once, the sky included
+	if (AboveBase(camera, light)) {
+		return false;
+	}
 	glm::ivec4 viewport;
 	glGetIntegerv(GL_VIEWPORT, &viewport.x);
 	if (viewport.z <= 0 || viewport.w <= 0) {
@@ -185,7 +197,7 @@ bool Clouds::RenderSky(Camera& camera, const LightSource& light)
 
 void Clouds::DrawOver(Camera& camera, const LightSource& light)
 {
-	if (!marchShader || !light.AreCloudsOn() || camera.GetPosition().y / light.GetCloudWind().z < light.GetCloudLayer().x) {
+	if (!marchShader || !light.AreCloudsOn() || !AboveBase(camera, light)) {
 		return;
 	}
 	glm::ivec4 viewport;
@@ -206,7 +218,7 @@ void Clouds::DrawOver(Camera& camera, const LightSource& light)
 	glCopyTextureSubImage2D(depthCopy, 0, 0, 0, viewport.x, viewport.y, viewport.z, viewport.w);
 	March(camera, light, true, viewport, over);
 
-	//scene * transmittance + light, only over the scene (the sky has its clouds already)
+	//scene * transmittance + light, over the scene and the sky (RenderSky gave the sky no clouds)
 	compositeShader->Bind();
 	glBindVertexArray(vao);
 	const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND);

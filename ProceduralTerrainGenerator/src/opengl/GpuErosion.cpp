@@ -4,14 +4,16 @@
 #include <cmath>
 #include <iostream>
 
+#include "GpuBindings.h"
+
 namespace {
 	//Size of the group in the droplet shader, and its side in the pipe shader
 	constexpr int localSize = 256;
 	constexpr int pipeLocalSize = 16;
 	//Groups along X of one dispatch; more go to further rows
 	constexpr int groupsPerRow = 32768;
-	//Texture unit the source map is read from
-	constexpr int sourceUnit = 0;
+	//Texture unit the source map is read from (layout(binding) in the droplet shader)
+	constexpr int sourceUnit = binding::unit::computeSource;
 
 	//Stages of erosion_droplet_compute.shader
 	enum DropletStage { STAGE_LOAD = 0, STAGE_SPAWN = 1, STAGE_STEP = 2, STAGE_STORE = 3 };
@@ -111,12 +113,11 @@ void GpuErosion::Erode(const erosion::ErosionConfig& config, const TextureClass&
 void GpuErosion::ErodePipes(const erosion::PipeConfig& config, const TextureClass& source, TextureClass& target)
 {
 	const int width = target.GetWidth(), height = target.GetHeight();
-	if (!stateA || stateA->GetWidth() != width || stateA->GetHeight() != height) {
-		stateA = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
-		stateB = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
-		flux = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
-		thermal = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
-	}
+	//Made for every run and freed at its end
+	stateA = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
+	stateB = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
+	flux = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
+	thermal = std::make_unique<TextureClass>(width, height, GL_RGBA32F);
 
 	pipe->Bind();
 	pipe->SetUniform2i("mapSize", width, height);
@@ -169,6 +170,12 @@ void GpuErosion::ErodePipes(const erosion::PipeConfig& config, const TextureClas
 	target.BindImage(4, GL_WRITE_ONLY);
 	run(PIPE_STORE);
 	pipe->Unbind();
+	//The state is not needed between runs: 4 x 16 bytes per texel (1 GB at 4096²) freed at once (OpenGL deletes them once the
+	//dispatches above finish)
+	stateA.reset();
+	stateB.reset();
+	flux.reset();
+	thermal.reset();
 }
 
 void GpuErosion::ErodeDroplets(const erosion::ErosionConfig& config, const TextureClass& source, TextureClass& target, uint32_t seed)
@@ -189,9 +196,8 @@ void GpuErosion::ErodeDroplets(const erosion::ErosionConfig& config, const Textu
 	droplet->SetUniform1f("blur", config.blur);
 	droplet->SetUniform1f("initialVelocity", config.initialVelocity);
 	droplet->SetUniform1f("initialWater", config.initialWater);
-	droplet->SetUniform1i("source", sourceUnit);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, heightBuffer);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, dropletBuffer);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::erosionHeights, heightBuffer);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::droplets, dropletBuffer);
 
 	droplet->SetUniform1i("stage", STAGE_LOAD);
 	source.Bind(sourceUnit);

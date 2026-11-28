@@ -52,6 +52,9 @@ private:
 		glm::vec2 corner = glm::vec2(0.0f);		//world XZ before modelScale
 		glm::vec2 size = glm::vec2(0.0f);
 		glm::vec2 uvMin = glm::vec2(0.0f), uvMax = glm::vec2(1.0f);
+		//Lowest and highest value of height (ChunkWorld::GroundChunk::heightRange): the quad is skipped where all ground is above the
+		//water; nullptr = always drawn
+		const TextureClass* heightRange = nullptr;
 	};
 	//Water of rivers and lakes: the mesh of a RiverMap placed in the world
 	struct RiverWater {

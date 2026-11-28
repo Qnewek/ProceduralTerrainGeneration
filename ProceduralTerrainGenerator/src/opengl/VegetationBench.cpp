@@ -72,7 +72,7 @@ namespace {
 	{
 		constexpr int size = 256;
 		constexpr float step = 32.0f;
-		TextureClass height(size, size, GL_R32F), colors(size, size, GL_RGBA32F), ids(size, size, GL_R32I);
+		TextureClass height(size, size, GL_R32F), colors(size, size, GpuHeightGenerator::colorFormat), ids(size, size, GL_R32I);
 		MapArea area;
 		area.step = step;
 		area.origin = glm::vec2(mapSize / 2.0f) - glm::vec2(size / 2.0f * step);
@@ -146,7 +146,7 @@ namespace {
 	//Terrain height (world units) at a map position, from one generated sample
 	float HeightAt(GpuHeightGenerator& gpu, const WorldConfig& world, glm::vec2 position)
 	{
-		TextureClass height(1, 1, GL_R32F), colors(1, 1, GL_RGBA32F), ids(1, 1, GL_R32I);
+		TextureClass height(1, 1, GL_R32F), colors(1, 1, GpuHeightGenerator::colorFormat), ids(1, 1, GL_R32I);
 		MapArea area;
 		area.origin = glm::floor(position);
 		area.islandSize = glm::ivec2(mapSize);

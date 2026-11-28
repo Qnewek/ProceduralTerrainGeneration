@@ -14,8 +14,8 @@ out vec4 FragColor;
 
 //Atlas of the model, one layer per variant (VegetationModels::BakeImpostors), both premultiplied by the coverage in A:
 //albedo RGB, and the normal in model space as RGB = n * 0.5 + 0.5
-uniform sampler2DArray impostorAlbedo;
-uniform sampler2DArray impostorNormal;
+layout(binding = UNIT_IMPOSTOR_ALBEDO) uniform sampler2DArray impostorAlbedo;
+layout(binding = UNIT_IMPOSTOR_NORMAL) uniform sampler2DArray impostorNormal;
 uniform int frames;
 
 #include "../common/sky.glsl"

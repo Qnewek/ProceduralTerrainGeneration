@@ -18,8 +18,9 @@ out vec4 FragColor;
 #include "../common/fog.glsl"
 #include "../common/shadow.glsl"
 #include "../common/light.glsl"
+#include "../common/hash_noise.glsl"
 
-uniform sampler2D heightMap;
+layout(binding = UNIT_WATER_HEIGHT) uniform sampler2D heightMap;
 uniform float heightScale;
 uniform float waterLevel;       //world units
 uniform float unitsPerMetre;
@@ -29,8 +30,8 @@ uniform vec3 shallowColor;
 uniform vec3 deepColor;
 uniform bool flatView;          //2D map: seen from straight above (viewPos is the 3D camera, not the map view)
 //Copies of the scene drawn before the water, over the viewport (WaterSurface::CopyScene)
-uniform sampler2D sceneColor;
-uniform sampler2D sceneDepth;
+layout(binding = UNIT_SCENE_COLOR) uniform sampler2D sceneColor;
+layout(binding = UNIT_SCENE_DEPTH) uniform sampler2D sceneDepth;
 uniform vec4 viewportRect;      //xy = lower-left corner in window pixels, zw = size
 uniform mat4 inverseProjection;
 uniform float modelScale;
@@ -79,22 +80,7 @@ vec2 waveSlope(vec2 p, float footprint)
     return slope * waveStrength;
 }
 
-//Value noise in [0, 1] for the white water and the foam below falls (cheap hash, no tables)
-float waterHash(vec2 p)
-{
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-float waterValueNoise(vec2 p)
-{
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(waterHash(i), waterHash(i + vec2(1.0, 0.0)), u.x), mix(waterHash(i + vec2(0.0, 1.0)), waterHash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-
+//Value noise in [0, 1] for the white water and the foam below falls: valueNoise (common/hash_noise.glsl)
 //Patterns of white water never use the flow direction or time in their coordinates directly: the flow changes across a triangle, and
 //a coordinate made of (changing direction) x (position or time) would shear into noise far from the origin or after a while. Streaks are
 //stretched along fixed axes, blended by the flow direction; motion is a shift by the flow restarted every FLOW_PERIOD, two copies a half
@@ -106,8 +92,8 @@ const vec2 STREAK_AXIS[STREAK_AXES] = vec2[](vec2(1.0, 0.0), vec2(0.7071068, 0.7
 float stretchedNoise(vec2 p, vec2 a, float footprint)
 {
     vec2 q = vec2(dot(p, vec2(-a.y, a.x)), dot(p, a));
-    float coarse = mix(0.5, waterValueNoise(vec2(q.x * 3.0, q.y * 0.35)), 1.0 - smoothstep(0.06, 0.2, footprint));
-    float fine = mix(0.5, waterValueNoise(vec2(q.x * 7.0 + 13.0, q.y * 0.8)), 1.0 - smoothstep(0.03, 0.09, footprint));
+    float coarse = mix(0.5, valueNoise(vec2(q.x * 3.0, q.y * 0.35)), 1.0 - smoothstep(0.06, 0.2, footprint));
+    float fine = mix(0.5, valueNoise(vec2(q.x * 7.0 + 13.0, q.y * 0.8)), 1.0 - smoothstep(0.03, 0.09, footprint));
     return 0.6 * coarse + 0.4 * fine;
 }
 
@@ -145,12 +131,12 @@ float churningFoam(vec2 p, vec2 flow, float footprint)
 {
     float phase0 = fract(time / FLOW_PERIOD), phase1 = fract(time / FLOW_PERIOD + 0.5);
     float weight0 = 1.0 - abs(2.0 * phase0 - 1.0);
-    float carried0 = waterValueNoise((p - flow * 0.6 * phase0 * FLOW_PERIOD) * 1.3 + vec2(5.0, 11.0));
-    float carried1 = waterValueNoise((p - flow * 0.6 * phase1 * FLOW_PERIOD) * 1.3);
+    float carried0 = valueNoise((p - flow * 0.6 * phase0 * FLOW_PERIOD) * 1.3 + vec2(5.0, 11.0));
+    float carried1 = valueNoise((p - flow * 0.6 * phase1 * FLOW_PERIOD) * 1.3);
     float carried = clamp(0.5 + (mix(carried1, carried0, weight0) - 0.5) * 1.3, 0.0, 1.0);
     //Boiling: the same shift for every pixel, wrapped so it stays precise
     vec2 boil = fract(vec2(time * 0.4, -time * 0.3) / 64.0) * 64.0;
-    float boiling = waterValueNoise(p * 3.7 + boil);
+    float boiling = valueNoise(p * 3.7 + boil);
     carried = mix(0.5, carried, 1.0 - smoothstep(0.2, 0.6, footprint));
     boiling = mix(0.5, boiling, 1.0 - smoothstep(0.07, 0.25, footprint));
     return 0.6 * carried + 0.4 * boiling;
@@ -170,32 +156,45 @@ vec2 screenOf(vec3 viewPosition)
     return clip.xy / clip.w * 0.5 + 0.5;
 }
 
+//View space z of the copied scene at screen coordinates uv with depth d (= sceneViewPosition(uv).z): only rows z and w of
+//inverseProjection, given as rowZ and rowW
+float sceneViewZ(vec2 uv, float d, vec4 rowZ, vec4 rowW)
+{
+    vec4 ndc = vec4(vec3(uv, d) * 2.0 - 1.0, 1.0);
+    return dot(rowZ, ndc) / dot(rowW, ndc);
+}
+
 //Follows a ray in view space through the copied depth; true and the screen position of the first surface it passes behind.
-//A ray passing far behind a surface (behind a thin tree, under the terrain seen from above) goes on instead
+//A ray passing far behind a surface (behind a thin tree, under the terrain seen from above) goes on instead.
+//Every step projects its point and reads the depth once
 //@param metre - view space units per metre
 bool traceReflection(vec3 origin, vec3 dir, float metre, out vec2 hitUV)
 {
+    vec4 rowZ = vec4(inverseProjection[0][2], inverseProjection[1][2], inverseProjection[2][2], inverseProjection[3][2]);
+    vec4 rowW = vec4(inverseProjection[0][3], inverseProjection[1][3], inverseProjection[2][3], inverseProjection[3][3]);
     float stepLength = max(0.25 * metre, -origin.z * 0.02);
     vec3 previous = origin;
     vec3 p = origin;
     for (int i = 0; i < SSR_STEPS; i++) {
         previous = p;
         p += dir * stepLength;
-        if ((projection * vec4(p, 1.0)).w <= 0.0) {
+        vec4 clip = projection * vec4(p, 1.0);
+        if (clip.w <= 0.0) {
             return false;
         }
-        vec2 uv = screenOf(p);
+        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
             return false;
         }
-        if (texture(sceneDepth, uv).r < 1.0) {
-            float behind = sceneViewPosition(uv).z - p.z;
+        float depth = texture(sceneDepth, uv).r;
+        if (depth < 1.0) {
+            float behind = sceneViewZ(uv, depth, rowZ, rowW) - p.z;
             if (behind > 0.0) {
                 vec3 a = previous, b = p;
                 for (int k = 0; k < SSR_REFINE; k++) {
                     vec3 middle = 0.5 * (a + b);
                     vec2 m = screenOf(middle);
-                    if (sceneViewPosition(m).z - middle.z > 0.0) {
+                    if (sceneViewZ(m, texture(sceneDepth, m).r, rowZ, rowW) - middle.z > 0.0) {
                         b = middle;
                     }
                     else {
@@ -204,7 +203,7 @@ bool traceReflection(vec3 origin, vec3 dir, float metre, out vec2 hitUV)
                 }
                 //A hit only where the ray meets the surface; a ray passing far behind it (over a ridge into the sky) goes on
                 hitUV = screenOf(b);
-                float gap = sceneViewPosition(hitUV).z - b.z;
+                float gap = sceneViewZ(hitUV, texture(sceneDepth, hitUV).r, rowZ, rowW) - b.z;
                 if (gap < SSR_THICKNESS * metre + 0.01 * length(b)) {
                     return true;
                 }

@@ -80,7 +80,7 @@ public:
 	//Biome of every texel from its five noise values (biome_compute.shader): temperature and humidity changed by the terrain
 	//height (biome::ApplyClimate, the height computed as GenerateTerrain does), then the nearest biome of biomes.table (biome::Nearest),
 	//and colors of all biomes mixed with biome::BlendWeight. Depends on the whole terrain config, so a terrain change needs new biomes
-	//@param colors - GL_RGBA32F, blended color of every texel
+	//@param colors - colorFormat, blended color of every texel
 	//@param ids - GL_R32I of the same size, id (index in the table) of the nearest biome of every texel
 	//@param splat - if given, GL_RGBA8 array of splatLayers layers of the same size: share of every surface material (biome::MixMaterials),
 	//	material m in layer m / 4, channel m % 4
@@ -114,6 +114,9 @@ public:
 
 	//Layers of a splat map: 4 materials per RGBA layer
 	static constexpr int splatLayers = biome::maxMaterials / 4;
+	//Format of the biome color maps (rgba8 in biome_compute.shader and map_biome_compute.shader): colors for display and the 8-bit
+	//_biome_colors.png export, so 8 bits per channel are enough (a quarter of the memory of GL_RGBA32F)
+	static constexpr GLenum colorFormat = GL_RGBA8;
 
 	//Measure the GPU time of the Generate calls between them; cannot overlap another GL_TIME_ELAPSED query
 	void BeginMeasure() { timer->Begin(); }

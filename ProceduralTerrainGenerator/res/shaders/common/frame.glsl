@@ -1,5 +1,7 @@
 //Camera, sun and fog of the render pass, shared by all shaders (FrameUniforms::Block, field by field)
 
+#include "bindings.glsl"
+
 //The directional light, the same everywhere: the sun, or the moon at night (skySun.w > 0)
 struct Light {
     vec3 direction;     //unit vector towards the light
@@ -9,7 +11,7 @@ struct Light {
 
 const int MAX_SHADOW_CASCADES = 4;  //FrameUniforms::maxShadowCascades
 
-layout(std140, binding = 1) uniform FrameBlock {
+layout(std140, binding = UBO_FRAME) uniform FrameBlock {
     mat4 view;
     mat4 projection;
     vec3 viewPos;

@@ -11,6 +11,10 @@
 class GpuSurfacePass
 {
 public:
+	//Format of every surface map (rgba16f in surface_compute.shader): half floats keep about 3 significant digits of a derivative,
+	//enough for normals, slopes and curvature colors, at half the memory of GL_RGBA32F
+	static constexpr GLenum format = GL_RGBA16F;
+
 	//@return false if the shader could not be built
 	bool Initialize();
 	void ReloadShader() { shader->Reload(); }
@@ -18,7 +22,7 @@ public:
 	//The result can be sampled or read back right after the call
 	//@param height - GL_R32F height map; must be ready for sampling (after a texture fetch barrier if a shader wrote it)
 	//@param texelSize - distance between neighbouring texels in world units
-	//@param target - GL_RGBA32F of the same size
+	//@param target - format of the same size
 	void Run(const TextureClass& height, float texelSize, TextureClass& target);
 	//Run limited to the texels that depend on the heights in changed (x, y, width, height): the rectangle grown by 2 (the Laplacian at the
 	//map edge reaches that far), so target must hold the surface of the heights from before the change

@@ -2,11 +2,13 @@
 
 #include <iostream>
 
+#include "GpuBindings.h"
+
 namespace {
 	//Size of the group in the shader
 	constexpr int localSize = 16;
-	//Texture unit the height map is read from during the pass
-	constexpr int heightUnit = 0;
+	//Texture unit the height map is read from during the pass (layout(binding) in the shader)
+	constexpr int heightUnit = binding::unit::computeSource;
 }
 
 bool GpuSurfacePass::Initialize()
@@ -37,7 +39,6 @@ void GpuSurfacePass::RunRegion(const TextureClass& height, float texelSize, Text
 void GpuSurfacePass::Dispatch(const TextureClass& height, float texelSize, TextureClass& target, glm::ivec2 origin, glm::ivec2 size)
 {
 	shader->Bind();
-	shader->SetUniform1i("heightMap", heightUnit);
 	shader->SetUniform1f("texelSize", texelSize);
 	shader->SetUniform2i("regionOrigin", origin.x, origin.y);
 	shader->SetUniform2i("regionSize", size.x, size.y);

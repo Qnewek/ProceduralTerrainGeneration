@@ -4,8 +4,9 @@
 //(tone mapped), like the rest of the lighting
 
 #include "atmosphere_model.glsl"
+#include "bindings.glsl"
 
-layout(binding = 14) uniform sampler2D skyViewLut;     //Sky::skyViewUnit
+layout(binding = UNIT_SKY_VIEW) uniform sampler2D skyViewLut;     //Sky::skyViewUnit
 
 //Scale of the sky radiance before tone mapping
 const float SKY_EXPOSURE = 60.0;

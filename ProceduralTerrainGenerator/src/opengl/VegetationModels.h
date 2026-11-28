@@ -111,9 +111,10 @@ public:
 	//As BeginDraw, for DrawImpostorsIndirect
 	//@param eye - camera position before modelScale (the impostors face it)
 	void BeginImpostorDraw(const FrameUniforms::Block& frame, const glm::mat4& model, const glm::vec3& eye, float heightScale);
-	//Draws the impostors of a model: one DrawArraysIndirectCommand per variant, starting at firstCommand of the buffer bound to
-	//GL_DRAW_INDIRECT_BUFFER (the variant of an instance is in its data); nothing without impostors
-	void DrawImpostorsIndirect(int model, int firstCommand);
+	//Draws the impostors of a model: one DrawArraysIndirectCommand per variant, starting at firstCommand of the impostor commands,
+	//which begin commandsAt bytes into the buffer bound to GL_DRAW_INDIRECT_BUFFER (the variant of an instance is in its data);
+	//nothing without impostors
+	void DrawImpostorsIndirect(int model, int firstCommand, GLintptr commandsAt);
 	//Albedo atlas of a variant (premultiplied RGBA, rows from the bottom up), ImpostorSize() pixels square; empty without impostors
 	std::vector<unsigned char> ImpostorAtlas(int model, int variant) const;
 	static int ImpostorSize() { return impostorFrames * impostorCell; }

@@ -39,12 +39,15 @@ namespace {
 bool ChunkWorld::Initialize()
 {
 	shader = TerrainView::CreateTerrainShader();
-	if (!shader->IsValid() || !surfacePass.Initialize()) {
+	depthShader = std::make_unique<Shader>("res/shaders/TerrainShaders/Terrain_vertex.shader", "res/shaders/TerrainShaders/Terrain_depth_fragment.shader",
+		"res/shaders/TerrainShaders/Terrain_controlTes.shader", "res/shaders/TerrainShaders/Terrain_depthTes.shader");
+	rangeShader = Shader::Compute("res/shaders/ComputeShaders/height_range_compute.shader");
+	if (!shader->IsValid() || !depthShader->IsValid() || !rangeShader->IsValid() || !surfacePass.Initialize()) {
 		std::cout << "[ERROR] ChunkWorld: a shader could not be built" << std::endl;
 		return false;
 	}
 	const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-	noBiomes = std::make_unique<TextureClass>(1, 1, GL_RGBA32F);
+	noBiomes = std::make_unique<TextureClass>(1, 1, GpuHeightGenerator::colorFormat);
 	noBiomes->Upload(black, GL_RGBA, GL_FLOAT);
 
 	vao = std::make_unique<VertexArray>();
@@ -57,8 +60,10 @@ bool ChunkWorld::Initialize()
 bool ChunkWorld::ReloadShader()
 {
 	surfacePass.ReloadShader();
+	rangeShader->Reload();
 	Invalidate();
-	return shader->Reload();
+	const bool depth = depthShader->Reload();
+	return shader->Reload() && depth;
 }
 
 void ChunkWorld::ImGuiDraw()
@@ -378,10 +383,11 @@ void ChunkWorld::AllocateTextures(Chunk& chunk)
 {
 	if (!chunk.height) {
 		chunk.height = std::make_unique<TextureClass>(textureSize, textureSize, GL_R32F);
-		chunk.surface = std::make_unique<TextureClass>(textureSize, textureSize, GL_RGBA32F);
+		chunk.surface = std::make_unique<TextureClass>(textureSize, textureSize, GpuSurfacePass::format);
+		chunk.heightRange = std::make_unique<TextureClass>(1, 1, GL_RG32F);
 	}
 	if (biomes && !chunk.colors) {
-		chunk.colors = std::make_unique<TextureClass>(textureSize, textureSize, GL_RGBA32F);
+		chunk.colors = std::make_unique<TextureClass>(textureSize, textureSize, GpuHeightGenerator::colorFormat);
 		chunk.ids = std::make_unique<TextureClass>(textureSize, textureSize, GL_R32I);
 		chunk.splat = std::make_unique<TextureClass>(textureSize, textureSize, GL_RGBA8, GpuHeightGenerator::splatLayers);
 	}
@@ -406,10 +412,23 @@ void ChunkWorld::GenerateNext(const GenerateFn& generate)
 		area.islandSize = alignedSize;
 		generate(area, *chunk.height, chunk.colors.get(), chunk.ids.get(), chunk.splat.get());
 		surfacePass.Run(*chunk.height, TerrainView::worldUnitsPerTexel * step, *chunk.surface);
+		UpdateHeightRange(chunk);
 		chunk.version = worldVersion;
 		chunk.generation = ++generationCounter;
 	}
 	pending.erase(pending.begin(), pending.begin() + count);
+	if (count > 0) {
+		//The ranges are read by the water drawn later (texelFetch); the surface pass already made the heights visible to the reduction
+		glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+	}
+}
+
+void ChunkWorld::UpdateHeightRange(Chunk& chunk)
+{
+	rangeShader->Bind();
+	chunk.height->Bind(binding::unit::computeSource);
+	chunk.heightRange->BindImage(0, GL_WRITE_ONLY);
+	glDispatchCompute(1, 1, 1);
 }
 
 void ChunkWorld::Draw(Renderer& renderer, Camera& camera, LightSource& light, const TerrainRenderSettings& settings)
@@ -419,8 +438,9 @@ void ChunkWorld::Draw(Renderer& renderer, Camera& camera, LightSource& light, co
 	}
 	const glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(settings.modelScale));
 	//The 2D map frames the area in view around the camera
-	TerrainView::SetFrameUniforms(*shader, frameUniforms, camera, light, settings, scale, 0, FlatViewMin(), FlatViewMax());
-	DrawChunks(renderer, visible, settings);
+	TerrainView::SetFrameUniforms(*shader, frameUniforms, camera, light, settings, scale, binding::unit::terrainHeight, FlatViewMin(), FlatViewMax());
+	(void)renderer;
+	DrawChunks(*shader, visible, settings, false);
 }
 
 void ChunkWorld::DrawShadow(Renderer& renderer, const FrameUniforms::Block& block, const glm::mat4& sunViewProjection, const TerrainRenderSettings& settings)
@@ -443,39 +463,51 @@ void ChunkWorld::DrawShadow(Renderer& renderer, const FrameUniforms::Block& bloc
 	TerrainRenderSettings solid = settings;
 	solid.wireFrame = false;
 	solid.tessPixels = settings.tessPixels * shadowTessFactor;
-	TerrainView::SetFrameUniforms(*shader, frameUniforms, block, solid, scale, 0);
+	(void)renderer;
+	//Only the uniforms of the position (vertex, tessellation control, Terrain_depthTes.shader)
+	depthShader->Bind();
+	frameUniforms.Upload(block);
+	depthShader->SetUniform1f("heightScale", solid.heightScale);
+	depthShader->SetUniform1f("heightBound", solid.heightBound);
+	depthShader->SetUniform1i("screenSpaceTess", 1);
+	depthShader->SetUniform1f("tessPixels", solid.tessPixels);
+	GLint viewport[4] = {};
+	glGetIntegerv(GL_VIEWPORT, viewport);
+	depthShader->SetUniform1f("viewportHeight", static_cast<float>(viewport[3]));
+	depthShader->SetUniform1i("heightMap", binding::unit::terrainHeight);
 	//Both sides: the depth of the side facing the sun is what matters, whichever way the triangles wind
 	const GLboolean culling = glIsEnabled(GL_CULL_FACE);
 	glDisable(GL_CULL_FACE);
-	DrawChunks(renderer, shadowCasters, solid);
+	DrawChunks(*depthShader, shadowCasters, solid, true);
 	if (culling) {
 		glEnable(GL_CULL_FACE);
 	}
 }
 
-void ChunkWorld::DrawChunks(Renderer& renderer, const std::vector<Chunk*>& list, const TerrainRenderSettings& settings)
+void ChunkWorld::DrawChunks(Shader& program, const std::vector<Chunk*>& list, const TerrainRenderSettings& settings, bool depthOnly)
 {
-	(void)renderer;
 	const glm::mat4 scale = glm::scale(glm::mat4(1.0f), glm::vec3(settings.modelScale));
 	if (settings.wireFrame) {
 		glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 	}
-	shader->Bind();
+	program.Bind();
 	vao->Bind();
 	for (const Chunk* chunk : list) {
 		const float step = static_cast<float>(1 << chunk->level);
 		const glm::vec2 corner = mapOrigin + glm::vec2(chunk->coord) * NodeSize(chunk->level);
-		shader->SetUniformMat4f("model", glm::translate(scale, glm::vec3(corner.x, 0.0f, corner.y)));
-		shader->SetUniform1f("meshScale", step);
-		shader->SetUniform2f("texelWorldSize", TerrainView::worldUnitsPerTexel * step, TerrainView::worldUnitsPerTexel * step);
-		shader->SetUniform1f("skirtDepth", std::min(skirtPart * step, maxSkirtPart) * std::abs(settings.heightScale));
-		chunk->height->Bind(0);
-		(chunk->colors ? *chunk->colors : *noBiomes).Bind(static_cast<unsigned int>(TerrainView::Layer::BIOMES));
-		chunk->surface->Bind(TerrainView::surfaceUnit);
-		if (chunk->splat) {
-			chunk->splat->Bind(TerrainView::splatUnit);
+		program.SetUniformMat4f("model", glm::translate(scale, glm::vec3(corner.x, 0.0f, corner.y)));
+		program.SetUniform1f("meshScale", step);
+		program.SetUniform1f("skirtDepth", std::min(skirtPart * step, maxSkirtPart) * std::abs(settings.heightScale));
+		chunk->height->Bind(binding::unit::terrainHeight);
+		if (!depthOnly) {
+			program.SetUniform2f("texelWorldSize", TerrainView::worldUnitsPerTexel * step, TerrainView::worldUnitsPerTexel * step);
+			(chunk->colors ? *chunk->colors : *noBiomes).Bind(static_cast<unsigned int>(TerrainView::Layer::BIOMES));
+			chunk->surface->Bind(TerrainView::surfaceUnit);
+			if (chunk->splat) {
+				chunk->splat->Bind(TerrainView::splatUnit);
+			}
+			program.SetUniform1i("useSplat", chunk->splat ? 1 : 0);
 		}
-		shader->SetUniform1i("useSplat", chunk->splat ? 1 : 0);
 		GLCALL(glDrawArrays(GL_PATCHES, 0, patchCount * 4));
 	}
 	if (settings.wireFrame) {
@@ -497,7 +529,7 @@ std::vector<ChunkWorld::GroundChunk> ChunkWorld::GroundChunks(int coarsest, floa
 			continue;
 		}
 		result.push_back({ Key(chunk->level, chunk->coord), chunk->level, chunk->coord, chunk->generation, chunk->height.get(), chunk->surface.get(),
-			chunk->ids.get(), chunk->splat.get(), distance });
+			chunk->ids.get(), chunk->splat.get(), chunk->heightRange.get(), distance });
 	}
 	std::sort(result.begin(), result.end(), [](const GroundChunk& a, const GroundChunk& b) { return a.distance < b.distance; });
 	return result;

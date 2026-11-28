@@ -7,11 +7,13 @@
 
 #include "imgui.h"
 
+#include "GpuBindings.h"
+
 namespace {
 	//Size of the group in the shader
 	constexpr int localSize = 16;
-	//Texture unit the values are read from during the pass
-	constexpr int valueUnit = 0;
+	//Texture unit the values are read from during the pass (layout(binding) in the shader)
+	constexpr int valueUnit = binding::unit::computeSource;
 }
 
 bool NoisePreview::Initialize()
@@ -42,7 +44,6 @@ void NoisePreview::Generate(GpuHeightGenerator& gpu, const noise::NoiseConfigPar
 	gpu.GenerateNoise(config, area, *values);
 
 	shader->Bind();
-	shader->SetUniform1i("values", valueUnit);
 	values->Bind(valueUnit);
 	colors->BindImage(0, GL_WRITE_ONLY);
 	glDispatchCompute((width + localSize - 1) / localSize, (height + localSize - 1) / localSize, 1);

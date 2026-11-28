@@ -10,9 +10,9 @@ struct Blade {
     uint color;
     float lean;
 };
-layout(std430, binding = 0) readonly buffer Blades { Blade blades[]; };
-
 #include "../common/frame.glsl"
+
+layout(std430, binding = SSBO_BLADES) readonly buffer Blades { Blade blades[]; };
 
 uniform mat4 model;         //modelScale of the view
 uniform uint capacity;      //blades in the buffer; the counter of the draw can be larger

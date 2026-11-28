@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 
+#include "GpuBindings.h"
 #include "NestedSpline.h"
 #include "Permutation.h"
 #include "SplineSampling.h"
@@ -354,9 +355,9 @@ void GpuHeightGenerator::RunHeightShader(int mode, bool modify, const MapArea& a
 	shader.SetUniform1i("modifyTerrain", modify ? 1 : 0);
 	SetRiverUniforms(shader, mode == MODE_NOISE ? nullptr : rivers, waterHeight);
 	SetMapUniforms(shader, area, target);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, worldInput);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::worldInput, worldInput);
 	if (modify) {
-		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, biomeTable);
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::biomeTable, biomeTable);
 	}
 	target.BindImage(0, GL_WRITE_ONLY);
 	DispatchTiles(shader, target.GetWidth(), target.GetHeight());
@@ -524,7 +525,7 @@ void GpuHeightGenerator::GenerateMapBiomes(const mapbiomes::Settings& settings, 
 		}
 	}
 	glNamedBufferSubData(classMaskBuffer, 0, sizeof(masks), masks.data());
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, classMaskBuffer);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::classMasks, classMaskBuffer);
 	(input.classes ? *input.classes : *noClasses).BindImage(6, GL_READ_ONLY);
 	//Only the rectangle (the region of a brush), clipped to the map
 	int x0 = 0, y0 = 0, x1 = colors.GetWidth(), y1 = colors.GetHeight();
@@ -535,8 +536,8 @@ void GpuHeightGenerator::GenerateMapBiomes(const mapbiomes::Settings& settings, 
 		y1 = std::clamp(input.region.y + input.region.w, y0, y1);
 	}
 	shader.SetUniform2i("regionEnd", x1, y1);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, worldInput);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, biomeTable);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::worldInput, worldInput);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::biomeTable, biomeTable);
 	colors.BindImage(0, GL_WRITE_ONLY);
 	ids.BindImage(1, GL_WRITE_ONLY);
 	input.heights.BindImage(3, GL_READ_ONLY);
@@ -578,8 +579,8 @@ void GpuHeightGenerator::RunBiomeShader(const BiomeConfig& biomes, const Terrain
 	SetRiverUniforms(shader, rivers, terrain.WaterHeight());
 	shader.SetUniform1f("blendWidth", biomes.blendWidth);
 	SetMapUniforms(shader, area, colors);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, worldInput);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, biomeTable);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::worldInput, worldInput);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::biomeTable, biomeTable);
 	colors.BindImage(0, GL_WRITE_ONLY);
 	ids.BindImage(1, GL_WRITE_ONLY);
 	shader.SetUniform1i("writeSplat", splat ? 1 : 0);

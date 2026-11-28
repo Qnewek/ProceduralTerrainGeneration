@@ -22,7 +22,9 @@ struct BiomeEntry {
 	float materialWeights[MATERIAL_LAYERS];	// normalized to sum 1 on upload; 0 = unused layer
 };
 
-layout(std430, binding = 1) readonly buffer BiomeTable {
+#include "bindings.glsl"
+
+layout(std430, binding = SSBO_BIOME_TABLE) readonly buffer BiomeTable {
 	BiomeEntry biomes[];
 };
 

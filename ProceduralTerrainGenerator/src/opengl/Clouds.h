@@ -6,6 +6,7 @@
 #include "glm/glm.hpp"
 
 #include "FrameUniforms.h"
+#include "GpuBindings.h"
 
 class Camera;
 class LightSource;
@@ -15,16 +16,17 @@ class Shader;
 //at half the viewport resolution through tiling 3D noises (made once) and a weather map that says where clouds are; with "Temporal
 //smoothing" every frame's march is blended into the reprojected result of the frames before. The weather map stays
 //bound on weatherUnit, so the shadows of the clouds fall on everything lit (common/shadow.glsl -> clouds.glsl).
-//Per frame: RenderSky before the sky (the sky composites the clouds over itself, so whatever is drawn later hides them, which is right
-//while the camera is below the clouds: the terrain is lower than their base); DrawOver after the scene when the camera is at or above
-//the base, with the rays ended at the copied depth of the scene. Only for the thread owning the GL context
+//Per frame, one full-screen march: below the cloud base RenderSky before the sky (the sky composites the clouds over itself, so whatever
+//is drawn later hides them, which is right while the camera is below the clouds: the terrain is lower than their base); at or above the
+//base the sky gets no clouds and DrawOver after the scene marches the rays up to the copied depth of the scene (to the far end of the layer
+//over the sky) and composites them over everything. Only for the thread owning the GL context
 class Clouds
 {
 public:
-	//Texture units: the weather map, all the time (layout(binding = 16) in common/clouds.glsl; nothing else may use it), and the cloud
+	//Texture units: the weather map, all the time (UNIT_CLOUD_WEATHER in common/clouds.glsl; nothing else may use it), and the cloud
 	//image while the sky or DrawOver composites it
-	static constexpr int weatherUnit = 16;
-	static constexpr int imageUnit = 13;
+	static constexpr int weatherUnit = binding::unit::cloudWeather;
+	static constexpr int imageUnit = binding::unit::cloudImage;
 
 	Clouds() = default;
 	~Clouds();
@@ -33,9 +35,10 @@ public:
 
 	bool Initialize();
 	bool ReloadShader();
-	//The clouds of the sky in the current viewport; true if there are any, then they are on imageUnit for Sky::Draw
+	//Binds the weather map for the cloud shadows of the frame; below the cloud base also the clouds of the sky in the current viewport.
+	//@return true if the sky has clouds, then they are on imageUnit for Sky::Draw
 	bool RenderSky(Camera& camera, const LightSource& light);
-	//Over the drawn scene, only while the camera is at or above the cloud base
+	//Over the drawn scene and the sky, only while the camera is at or above the cloud base
 	void DrawOver(Camera& camera, const LightSource& light);
 
 private:

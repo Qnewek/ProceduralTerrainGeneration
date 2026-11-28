@@ -6,6 +6,7 @@
 #include <GL/glew.h>
 
 #include "Camera.h"
+#include "GpuBindings.h"
 #include "LightSource.h"
 #include "Shader.h"
 #include "VertexArray.h"
@@ -18,8 +19,8 @@
 class Sky
 {
 public:
-	//Texture unit of the sky-view table while drawing (layout(binding = 14) in common/sky.glsl); nothing else may use it
-	static constexpr int skyViewUnit = 14;
+	//Texture unit of the sky-view table while drawing (UNIT_SKY_VIEW in common/sky.glsl); nothing else may use it
+	static constexpr int skyViewUnit = binding::unit::skyView;
 
 	Sky() = default;
 	~Sky();

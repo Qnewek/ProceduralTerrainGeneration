@@ -108,10 +108,11 @@ ProceduralTerrainGenerator/
       Hydrology.*                sieć rzek regionu (metoda REGION): priority-flood, spływ D8, akumulacja, jeziora, biegi rzek → siatki dla RiverMap;
                                  `ComputeOnMap` = sieć całej mapy w metrach (Imported map)
     opengl/                      cienkie wrappery: Shader, VertexArray/Buffer, IndexBuffer, TextureClass, Renderer, GpuQuery
+      GpuBindings.h              rejestr wszystkich jednostek tekstur (0–15), UBO i SSBO; te same liczby w res/shaders/common/bindings.glsl (makra UNIT_*, UBO_*, SSBO_*)
       TerrainView.*              siatka + shader + tekstury (TERRAIN/OVERLAY/BIOMES), wspólny dla obu trybów
       GpuHeightGenerator.*       jedyna generacja: szum, teren i biomy w compute shaderach (GenerateWorld = teren + biomy w jednym przebiegu); GpuHeightCheck.* = testy generacji (--gpu-check)
       NoisePreview.*             podgląd edytowanego szumu jako mapa 2D w panelu ImGui (≤ 512 tekseli na dłuższym boku, preview_compute.shader = skala szarości)
-      RiverMap.*                 sieć rzek z Hydrology na GPU (2 tekstury, jednostki 20–21), czytana przy generacji przez common/rivers.glsl, + siatka wody rzek i jezior
+      RiverMap.*                 sieć rzek z Hydrology na GPU (2 tekstury, jednostki 8–9), czytana przy generacji przez common/rivers.glsl, + siatka wody rzek i jezior
       GpuSurfacePass.*           mapa pochodnych (gradient + laplasjan) z mapy wysokości; uruchamia ją TerrainView i ChunkWorld (RunRegion = tylko wokół zmienionego prostokąta)
       AsyncRead.*                odczyt z GPU bez czekania (bufor pikseli + fence): Start*, w kolejnych klatkach Ready(), potem Take(); próbka rzek, głębia pod pędzlem
       GpuErosion.*               erozja w compute: kroplowa (erosion_droplet_compute.shader, algorytm dawnej wersji CPU) albo rury wirtualne + termiczna
@@ -149,7 +150,8 @@ ProceduralTerrainGenerator/
   res/shaders/
     TerrainShaders/              VS → TCS → TES → FS, jedyny zestaw dla terenu (oba tryby)
     ComputeShaders/              height_compute.shader (szum, teren), biome_compute.shader, map_biome_compute.shader (biomy Imported map), surface_compute.shader, erosion_droplet/pipe_compute.shader; wspólne: common/noise.glsl, noise_params.glsl, simplex.glsl, surface.glsl,
-                                 terrain.glsl (wysokość terenu z C/M/W), rivers.glsl (żłobienie koryt), world_input.glsl (wspólny bufor wejściowy), biomes.glsl (reguły biomów, klimat, modyfikatory terenu, mieszanie materiałów)
+                                 terrain.glsl (wysokość terenu z C/M/W), rivers.glsl (żłobienie koryt), world_input.glsl (wspólny bufor wejściowy), biomes.glsl (reguły biomów, klimat, modyfikatory terenu, mieszanie materiałów),
+                                 bindings.glsl (= GpuBindings.h), hash_noise.glsl (hash + value noise bez tablic), brdf.glsl (połysk Blinn-Phong terenu i roślin)
     common/materials.glsl        próbkowanie materiałów w trybie TEXTURED (triplanar, anti-tiling), blok TerrainMaterialBlock = TerrainMaterials::Block
     sky_vertex/fragment.shader   niebo; kolory nieba i światła w common/sky.glsl (z LUT), mgła w common/fog.glsl; model atmosfery common/atmosphere_model.glsl, LUT-y w AtmosphereShaders/;
                                  chmury: CloudShaders/ + common/clouds.glsl (gęstość, mapa pogody, cień chmur w sunShadow)
@@ -176,7 +178,7 @@ CMakeLists.txt, CMakePresets.json, vcpkg.json   build; GLFW, GLEW, glm, ImGui, I
    `width * worldUnitsPerTexel` (= 4, `GetWorldWidth()`), rysowana `GL_PATCHES` (4 wierzchołki).
 4. TCS: w 3D poziom teselacji z długości krawędzi na ekranie (`tessPixels`, suwak „Terrain detail”, 1–64), w widoku 2D po staremu 4–64 od odległości (ma zostać ostry). Normalna i kolor biomów liczone w FS na piksel (z `surfaceMap` / `biomeMap`). TES: próbkuje `heightMap`,
    przesuwa wierzchołek o `height * heightScale`, bierze normalną z `surfaceMap`, koloruje wg `displayMode`
-   (0 grey, 1 topo, 2 mono, 3 biomy z `biomeMap`, 4 nachylenie, 5 krzywizna, 6 TEXTURED — materiały liczy FS z `splatMap`, 7 LAND COVER — klasy pokrycia z `landCoverMap`, tylko Imported map). `surfaceMap` (gradient + laplasjan surowej wysokości, `RGBA32F`)
+   (0 grey, 1 topo, 2 mono, 3 biomy z `biomeMap`, 4 nachylenie, 5 krzywizna, 6 TEXTURED — materiały liczy FS z `splatMap`, 7 LAND COVER — klasy pokrycia z `landCoverMap`, tylko Imported map). `surfaceMap` (gradient + laplasjan surowej wysokości, `RGBA16F` = `GpuSurfacePass::format`; kolory biomów `RGBA8` = `GpuHeightGenerator::colorFormat`)
    liczy `TerrainView::Draw` przez `GpuSurfacePass`, tylko gdy warstwa wysokości zmieniła się od ostatniego razu (`LayerTexture` oznacza ją jako nieaktualną;
    `LayerTextureRegion` — dab pędzla — tylko prostokąt, sumowany do następnego Draw).
 5. Tryb „infinite” (TerrainGen i Noise heightmap) to `ChunkWorld`: w `Update(camera)` subsystem woła `Plan` (chunki w zasięgu „Render distance”)
@@ -228,7 +230,8 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Trawa i cień terenu na kopii — nie ma (biorą się z chunków). „Follow camera” czeka, gdy kopia jest pokazana (lot nad kopię przesunąłby mapę i ją skasował);
   wyłączenie biomów czyści rośliny kopii, włączenie (`RequestBiomes`) rozmieszcza je znowu. Krople: mapa w buforze stałoprzecinkowym (2^-24, |h| ≤ 127) zmienianym `atomicAdd` (GL 4.5 nie ma
   atomików float), krok `i` wszystkich kropel przed krokiem `i + 1` jak w wersji CPU (dispatch na krok, paczki po `dropletBatch`); kolejność zapisów nie jest stała,
-  więc wynik nie jest bit w bit powtarzalny (statystycznie zgodny z CPU — sprawdzone na legacy). Rury: deterministyczne, osad płynie rurami razem z wodą
+  więc wynik nie jest bit w bit powtarzalny (statystycznie zgodny z CPU — sprawdzone na legacy). Rury: 4 tekstury stanu `RGBA32F` tworzone na każde wywołanie
+  i zwalniane po `PIPE_STORE` (1 GB przy 4096²), deterministyczne, osad płynie rurami razem z wodą
   (zachowanie masy poza tym, co woda wynosi za krawędź), wymywanie nie schodzi poniżej najniższego sąsiada (bez dołów), a odkładanie i końcowy zrzut osadu
   nie podnoszą teksela ponad najwyższego sąsiada + wysokość kąta zsypu (bez linii kolców wzdłuż strużek); po iteracjach faza wysychania bez deszczu
   (`dryingEvaporation` w `GpuErosion.cpp` — szybsze wysychanie = więcej kolców). Nowa metoda = `erosion::Method` + shader +
@@ -255,7 +258,7 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   przez `normalMatrix`. Zmieniając skalę siatki, zmień `worldUnitsPerTexel`, nie shader. Światło to słońce (kierunek `light.direction`), więc nie zależy od położenia.
   Atmosfera (`Sky`): `Sky::Update` (co klatkę, przed rysowaniem, też w 2D) liczy w compute LUT widoku nieba (192×108 + wiersz kolorów światła: transmitancja do słońca
   = `sunlightTint`, oświetlenie całym niebem = `ambientTint`, unormowane do słońca na 45° stałą `AMBIENT_REFERENCE`) i trzyma go na jednostce 14 (`Sky::skyViewUnit`,
-  `layout(binding = 14)` w `sky.glsl`) — nie używaj jej do niczego innego. Każde narzędzie z własnym oknem rysujące oświetlone shadery musi mieć `Sky` i wołać `Update`
+  `layout(binding = UNIT_SKY_VIEW)` w `sky.glsl`) — nie używaj jej do niczego innego. Każde narzędzie z własnym oknem rysujące oświetlone shadery musi mieć `Sky` i wołać `Update`
   (bez LUT światło jest czarne). LUT jest liniowy, `skyToDisplay` = 1 − exp(−L · `SKY_EXPOSURE`), bez gammy (reszta oświetlenia też jej nie ma). Noc: `NIGHT_SKY`, `NIGHT_AMBIENT`, gwiazdy.
   Księżyc: `FrameBlock::light.direction` = światło kierunkowe (`LightSource::GetLightDirection`: słońce, nocą księżyc), a niebo / mgła / ambient biorą
   słońce z `skySun.xyz` (w = światło księżyca). Oświetlone shadery wołają `directLightTint()` i `ambientLightTint()` (`common/light.glsl`), nie
@@ -266,9 +269,12 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Chmury (`Clouds`, ustawienia w `LightSource`, sekcja „Clouds” w Sun & sky; w `FrameBlock` jako `cloudLayer` / `cloudWind`): warstwa między „Cloud base” a base + thickness (metry),
   gęstość = mapa pogody 512² (kafel 24 km, przesuwana wiatrem) × szum kształtu 128³ (Perlin-Worley) erodowany szumem detalu 32³ — wszystko w `cloud_noise_compute.shader`,
   liczone raz. Ray march (`cloud_compute.shader`) w połowie rozdzielczości viewportu, światło: krótki marsz ku słońcu + faza dwupłatowa + niebo; daleko zanikają w niebo.
+  Pomijanie pustki: po `EMPTY_RUN` pustych krokach marsz sprawdza tylko gęstość bez detalu co `SKIP_STEPS` kroków (ta sama siatka próbek), przy trafieniu cofa się
+  o skok i idzie znowu krok po kroku (chmura cieńsza niż 2 kroki między pustymi próbami może zniknąć).
   Wynik (rgb = światło, a = transmitancja): `RenderSky` przed niebem, które składa chmury na sobie — teren rysowany później je zasłania, co jest poprawne, dopóki kamera
-  jest pod podstawą chmur (dlatego podstawa ≥ 400 m > najwyższy teren); kamera na wysokości chmur lub wyżej → `DrawOver` po scenie (kopia głębi, promień kończy się na scenie,
-  blend `GL_ONE, GL_SRC_ALPHA`). Mapa pogody stale na jednostce 16 (`Clouds::weatherUnit`, `layout(binding = 16)` w `clouds.glsl`): `sunShadow` = cień kaskad × `cloudShadow`
+  jest pod podstawą chmur (dlatego podstawa ≥ 400 m > najwyższy teren); kamera na wysokości chmur lub wyżej (`Clouds::AboveBase`) → `RenderSky` nie marszuje (wiąże tylko
+  mapę pogody), a jedyny marsz to `DrawOver` po scenie (kopia głębi, promień kończy się na scenie, teksele nieba do końca warstwy, blend `GL_ONE, GL_SRC_ALPHA`) —
+  wtedy SSR wody nie widzi chmur w kopii nieba. Mapa pogody stale na jednostce 13 (`Clouds::weatherUnit`, `layout(binding = UNIT_CLOUD_WEATHER)` w `clouds.glsl`): `sunShadow` = cień kaskad × `cloudShadow`
   (pokrycie tam, gdzie promień ku słońcu przecina środek warstwy), więc cienie chmur padają na wszystko; w 2D wyłączone. Woda odbija niebo z chmurami z kopii sceny,
   gdy kierunek odbicia jest na ekranie. Koszt ok. 1 ms (1080p, pokrycie 0,45). Benchmark ma linię „clouds GPU” (tylko `RenderSky`).
   Akumulacja czasowa („Temporal smoothing”): marsz pisze też odległość rozpraszania (R32F), `cloud_resolve_compute.shader` reprojektuje teksel macierzą
@@ -291,7 +297,11 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Mapa skończona: od 32 tekseli na krótszym boku do 1,25 obszaru, środek w obszarze; świat nieskończony (`fixedFrame`): tylko przybliżenie wewnątrz obszaru z „Render distance”.
 - Shadery obsługują `#include "plik"` (ścieżka względna do pliku zawierającego, każdy plik raz na etap; wspólne
   w `res/shaders/common/`). F5 w oknie aplikacji przeładowuje wszystkie shadery — przy błędzie zostaje stary program,
-  a błąd idzie do konsoli. Numery linii w błędach dotyczą pliku, w którym błąd jest, ale nazwa pliku nie jest podawana.
+  a błąd idzie do konsoli. Ścieżki includów są normalizowane (`lexically_normal`), więc ten sam plik przez `../common/x` i `x` wchodzi raz.
+  Każdy plik dostaje numer (`#line N <numer>`), a błąd kompilacji wypisuje pod logiem tabelę numer → plik (NVIDIA: `0(12)` = plik 0, linia 12).
+  `Shader` nie woła `glValidateProgram` (wynik zależy od stanu GL w chwili wywołania). Samplery i bloki mają `layout(binding = ...)` z `bindings.glsl`,
+  więc kod C++ nie ustawia ich `SetUniform1i` (wyjątek: `heightMap` terenu, który zmienia jednostkę 0/1 wg warstwy). Nowa jednostka / blok = `GpuBindings.h` + `bindings.glsl`;
+  jednostki 13–15 są wiązane raz na klatkę i nic innego ich nie używa, przebiegi niewykonywane razem dzielą 8–12. Tablice uniformów: `SetUniform4fvArray` (bez surowego `glGetUniformLocation`).
 - MSVC/vcpkg nie znoszą ścieżek > 260 znaków — testowy clean build z eksportu repo rób w krótkiej ścieżce
   (np. `%TEMP%\ptg_cc`), nie w scratchpadzie.
 - Pomiary GPU: `GL_TIME_ELAPSED` nie może się zagnieżdżać, więc scena i UI mają osobne, kolejne zapytania — nie otwieraj
@@ -342,13 +352,19 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Instancje chunka leżą na GPU na stałe (jeden bufor, `RangeAllocator`), posortowane po blokach 128 m w porządku Morton (`SortByBlock`), więc część grubszego
   chunka zastępuje nierozmieszczone drobniejsze (i odwrotnie). Co klatkę `cull_compute.shader` (3 przebiegi: klasyfikacja frustum/odległość/LOD z licznikami,
   sumy prefiksowe + komendy, rozrzut do grup) i `glMultiDrawElementsIndirect` per (model, materiał) / `glMultiDrawArraysIndirect` dla impostorów.
+  Shader ma 7 bloków SSBO (GL 4.5 gwarantuje 8): liczniki i początki grup w jednym buforze, tabele modeli / wariantów (bity floatów) / grup komend w drugim
+  (offsety jako uniformy `variantsAt`, `meshGroupsAt`, `impostorGroupsAt`), komendy siatek (5 uintów) i za nimi impostorów (4 uinty, od `impostorCommandsAt`) w trzecim —
+  `DrawImpostorsIndirect` dostaje offset bajtowy części impostorów.
   Instancje idą do shaderów jako atrybuty z dzielnikiem (GL 4.5 nie ma `gl_BaseInstance`), wariant impostora w danych instancji. Statystyki wracają z GPU klatkę później.
   Bez biomów roślinności nie ma.
   Kolejność rysowania (`TerrainGenerationSys::Draw`): roślinność, trawa, teren — teren za drzewami odpada na teście głębi przed shaderem materiałów;
   chunki terenu rysowane od najbliższego (sort w `ChunkWorld::Plan`). W stałej kolejności patrzenie w stronę −X/−Z podwajało koszt trybu TEXTURED.
   Woda (`WaterSurface`, w `TerrainGenerationSys`, sekcja „Water” w Display): rysowana **na końcu**, quad na poziomie `TerrainConfig::WaterHeight() * heightScale`
   na każdym chunku gruntu (`Draw`) albo jeden na skończonej mapie (`DrawMap`, tekstura z `TerrainView::GetLayerTexture`), bez zapisu głębi, nieprzezroczysta.
-  Przed nią `CopyScene` kopiuje kolor i głębię viewportu (`glCopyTextureSubImage2D`, jednostki 12–13): dno = kopia przesunięta falami (refrakcja), osłabiana wodą
+  Chunk ma teksturę 1×1 `heightRange` (min, max wysokości, `height_range_compute.shader` po generacji); VS wody (`skipDry`) zwija quad chunka całego nad wodą
+  do zera (min(min, max) · heightScale ≥ poziom, więc działa też przy ujemnym heightScale); `DrawMap` rysuje zawsze.
+  SSR liczy na krok jeden rzut punktu i jeden odczyt głębi, a z głębi bierze tylko z widoku (wiersze z i w `inverseProjection`).
+  Przed nią `CopyScene` kopiuje kolor i głębię viewportu (`glCopyTextureSubImage2D`, jednostki 9–10): dno = kopia przesunięta falami (refrakcja), osłabiana wodą
   wzdłuż promienia widzenia (grubość z kopii głębi); odbicie = SSR po kopii głębi dla **gładkiej** tafli (fale tylko przesuwają odczyt — promień na każdą falę
   migał między brzegiem a niebem), z grubością trafienia `SSR_THICKNESS`; poza ekranem, ku kamerze i bez trafienia niebo z `skyColor` + refleks słońca, Fresnel.
   Głębokość pionowa z mapy wysokości (kolor toni, piana). W 2D widziana z góry (`flatView`, kamera z `TerrainView::FrameBlock`), bez SSR, nigdy całkiem przezroczysta.
@@ -356,13 +372,14 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Cienie słońca (`ShadowMap`, w `TerrainGenerationSys`, sekcja „Shadows” w Display): cascaded shadow maps, do 4 kaskad w tablicy głębokości (`GL_DEPTH_COMPONENT32F`,
   porównanie sprzętowe), zasięg „Shadow distance”. Kaskada = ortho ze słońca wokół sfery swojego wycinka frustum, środek przyciągany do tekseli (bez migotania),
   zakres głębokości wydłużony ku słońcu o najwyższy teren + `GL_DEPTH_CLAMP`; na czas przebiegu wyłączony `GL_SCISSOR_TEST` (prostokąt viewportu z `TerrainGenApp` zostawiał resztę mapy niewyczyszczoną = cień na pół ekranu). `ShadowMap::Render` idzie w `Draw` **przed** roślinnością: na kaskadę teren
-  (`ChunkWorld::DrawShadow`: wszystkie liście quadtree w frustum słońca, nie tylko widoczne; teselacja 4× rzadsza) i rośliny (`VegetationLayer::CullShadows` +
+  (`ChunkWorld::DrawShadow`: wszystkie liście quadtree w frustum słońca, nie tylko widoczne; teselacja 4× rzadsza; własny lekki program
+  `Terrain_depthTes` + pusty `Terrain_depth_fragment` — sama pozycja z `heightMap`, bez `surfaceMap`/`biomeMap`; zmiana pozycji w `Terrain_evalTes` wymaga tej samej w `Terrain_depthTes`) i rośliny (`VegetationLayer::CullShadows` +
   `DrawShadow`: przycinanie per kaskada w te same bufory co kamera, krótsze LOD-y `shadowDetail`, krzewy i skały do `shadowSmallRange`; impostory obrócone do słońca).
   Ostatnia kaskada (≥ 2 kaskady, `farEveryOther`) rysowana co drugą klatkę: `Prepare` podstawia wtedy `drawnLast` (macierz z klatki rysującej, `farDepth` bieżący),
   `Render` ją pomija; nowy rysunek po zmianie światła > 0,25°, teksela kaskady (rozmiar wycinka: zasięg, podział, FOV, okno), liczby kaskad, rozdzielczości, `modelScale` / `heightScale`, nowej tekstury i klatce bez cieni.
   Koszt cieni roślin to głównie wypełnianie liści z testem alfa, nie trójkąty (impostory w dalszych kaskadach prawie nic nie dały).
   Dane kaskad idą przez `FrameBlock` (`shadowMatrices`, `shadowSplits`, `shadowTexels`, `shadowCascades` = 0 → brak cieni), a tekstura na jednostce 15
-  (`FrameUniforms::shadowUnit`, `layout(binding = 15)` w `common/shadow.glsl`) — nie używaj jej do niczego innego. `TerrainView::FrameBlock` dokłada cienie z
+  (`FrameUniforms::shadowUnit`, `layout(binding = UNIT_SHADOW)` w `common/shadow.glsl`) — nie używaj jej do niczego innego. `TerrainView::FrameBlock` dokłada cienie z
   `TerrainRenderSettings::shadows` (subsystem ustawia wskaźnik co klatkę). Odbiorcy wołają `sunShadow(FragPos, normalna, pcf)` (offset po normalnej ~ teksel kaskady; na ostatnich `CASCADE_BLEND` = 10% głębokości kaskady cień miesza się z następną, bez skoku ostrości na granicy);
   przebieg głębokości = `FrameBlock::depthPass`: FS terenu wraca od razu, FS roślin robi tylko test alfa. Impostor bierze cień przesunięty ku słońcu o promień
   (płaski quad nie cieniuje sam siebie). Koszt w gęstym lesie ok. 3–5,5 ms (głównie rośliny; połowa to wypełnianie alfa-testowanych liści w 2048²).
@@ -387,7 +404,9 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   Klify, height blending, triplanar, specular i anti-tiling są w FS (`Terrain_fragment.shader`, `common/materials.glsl`), parametry w UBO `TerrainMaterials::Block`,
   który musi odpowiadać `TerrainMaterialBlock` (std140) pole w pole. Odczyty materiałów w FS przez `textureGrad` (pochodne z `surfaceSampling`, liczone w jednolitym
   przepływie sterowania). W FS uniform izolinii nazywa się `step` i zasłania wbudowane `step()` — nie używaj go w tym shaderze.
-  Jednostki tekstur terenu: 0–1 wysokość, 2 biomy, 3 `surfaceMap`, 4–5 materiały, 6 splat, 7 klasy pokrycia terenu (`usampler2D`, tryb LAND COVER).
+  Jednostki tekstur terenu: 0–1 wysokość, 2 biomy, 3 `surfaceMap`, 4–5 materiały, 6 splat, 7 klasy pokrycia terenu (`usampler2D`, tryb LAND COVER) — pełna lista w `GpuBindings.h`.
+  FS terenu czyta splat raz (`readSplat`, tylko warstwy do `materialCount`) dla materiałów i cienia trawy, kąt zbocza (`acos`) raz; klify przekazują wagę z udziałów
+  splat (nie z kopii tablicy), 4 najmocniejsze materiały jednym przejściem z wstawianiem (remis = niższe id).
 - Presety (`Preset.cpp`): nowe pole w `WorldConfig.h` trzeba dopisać do zapisu i odczytu oraz do `tests/PresetTests.cpp` (funkcje `Distinct*` / `CheckSame*`).
   Wersja 2 (2026-11-08, tabela biomów zamiast poziomów); wersja 1 nie jest już czytana (`minVersion`).
   Nowe wymaganie generacji wobec wartości configu = nowy warunek w `Check*`, bo plik można edytować ręcznie. Nie zmieniaj nazw pól

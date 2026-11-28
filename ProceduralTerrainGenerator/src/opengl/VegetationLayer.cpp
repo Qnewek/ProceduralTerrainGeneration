@@ -11,6 +11,7 @@
 
 #include "Camera.h"
 #include "Frustum.h"
+#include "GpuBindings.h"
 #include "LightSource.h"
 #include "Shader.h"
 #include "TerrainView.h"
@@ -68,8 +69,7 @@ VegetationLayer::VegetationLayer() = default;
 VegetationLayer::~VegetationLayer()
 {
 	DestroyStatsRing();
-	const GLuint buffers[] = { placedBuffer, rangesBuffer.id, classifiedBuffer.id, drawnBuffer.id, countsBuffer, offsetsBuffer,
-		variantsBuffer, modelsBuffer, meshCommandBuffer, meshGroupBuffer, impostorCommandBuffer, impostorGroupBuffer };
+	const GLuint buffers[] = { placedBuffer, rangesBuffer.id, classifiedBuffer.id, drawnBuffer.id, groupsBuffer, tablesBuffer, commandsBuffer };
 	for (GLuint b : buffers) {
 		if (b) {
 			glDeleteBuffers(1, &b);
@@ -573,14 +573,29 @@ void VegetationLayer::BuildTables(const VegetationModels& models)
 	groupCount = groups;
 	meshCommandCount = static_cast<int>(meshGroups.size());
 	impostorCommandCount = static_cast<int>(impostorGroups.size());
-	Upload(modelsBuffer, infos.data(), infos.size() * sizeof(glm::uvec4), GL_STATIC_DRAW);
-	Upload(variantsBuffer, variants.data(), variants.size() * sizeof(glm::vec4), GL_STATIC_DRAW);
-	Upload(meshCommandBuffer, meshCommands.data(), meshCommands.size() * sizeof(GLuint), GL_DYNAMIC_COPY);
-	Upload(meshGroupBuffer, meshGroups.data(), meshGroups.size() * sizeof(GLuint), GL_STATIC_DRAW);
-	Upload(impostorCommandBuffer, impostorCommands.data(), impostorCommands.size() * sizeof(GLuint), GL_DYNAMIC_COPY);
-	Upload(impostorGroupBuffer, impostorGroups.data(), impostorGroups.size() * sizeof(GLuint), GL_STATIC_DRAW);
-	Upload(countsBuffer, nullptr, static_cast<size_t>(groups) * sizeof(GLuint), GL_DYNAMIC_COPY);
-	Upload(offsetsBuffer, nullptr, static_cast<size_t>(groups) * sizeof(GLuint), GL_DYNAMIC_COPY);
+	//One table buffer (cull_compute.shader reads the variants as float bits)
+	std::vector<GLuint> tables;
+	tables.reserve(infos.size() * 4 + variants.size() * 4 + meshGroups.size() + impostorGroups.size());
+	for (const glm::uvec4& info : infos) {
+		tables.insert(tables.end(), { info.x, info.y, info.z, info.w });
+	}
+	tablesVariantsAt = static_cast<int>(tables.size());
+	for (const glm::vec4& v : variants) {
+		const glm::uvec4 bits = glm::floatBitsToUint(v);
+		tables.insert(tables.end(), { bits.x, bits.y, bits.z, bits.w });
+	}
+	tablesMeshGroupsAt = static_cast<int>(tables.size());
+	tables.insert(tables.end(), meshGroups.begin(), meshGroups.end());
+	tablesImpostorGroupsAt = static_cast<int>(tables.size());
+	tables.insert(tables.end(), impostorGroups.begin(), impostorGroups.end());
+	Upload(tablesBuffer, tables.data(), tables.size() * sizeof(GLuint), GL_STATIC_DRAW);
+	//One command buffer: the mesh commands, then the impostor commands
+	commandsImpostorsAt = static_cast<int>(meshCommands.size());
+	std::vector<GLuint> commands = std::move(meshCommands);
+	commands.insert(commands.end(), impostorCommands.begin(), impostorCommands.end());
+	Upload(commandsBuffer, commands.data(), commands.size() * sizeof(GLuint), GL_DYNAMIC_COPY);
+	//Counts, then offsets
+	Upload(groupsBuffer, nullptr, static_cast<size_t>(groups) * 2 * sizeof(GLuint), GL_DYNAMIC_COPY);
 	DestroyStatsRing();
 	const GLsizeiptr statsBytes = static_cast<GLsizeiptr>(std::max<size_t>(static_cast<size_t>(groups) * sizeof(GLuint), 16));
 	for (StatsSlot& slot : statsRing) {
@@ -719,16 +734,20 @@ bool VegetationLayer::Cull(const glm::vec3& eye, const glm::mat4& viewProjection
 	//The buffers may still be read by the draws of a pass before (shadows)
 	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
 	glNamedBufferSubData(rangesBuffer.id, 0, static_cast<GLsizeiptr>(rangeData.size() * sizeof(glm::uvec4)), rangeData.data());
-	glClearNamedBufferData(countsBuffer, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+	//Only the counts; pass 1 writes every offset
+	glClearNamedBufferSubData(groupsBuffer, GL_R32UI, 0, static_cast<GLsizeiptr>(groupCount) * sizeof(GLuint), GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
 
-	const GLuint bindings[] = { placedBuffer, rangesBuffer.id, classifiedBuffer.id, countsBuffer, variantsBuffer, modelsBuffer, offsetsBuffer,
-		meshCommandBuffer, meshGroupBuffer, impostorCommandBuffer, impostorGroupBuffer, drawnBuffer.id };
-	for (GLuint b = 0; b < static_cast<GLuint>(std::size(bindings)); b++) {
-		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, b, bindings[b]);
+	const std::pair<int, GLuint> bindings[] = {
+		{ binding::ssbo::cullPlaced, placedBuffer }, { binding::ssbo::cullRanges, rangesBuffer.id },
+		{ binding::ssbo::cullClassified, classifiedBuffer.id }, { binding::ssbo::cullGroups, groupsBuffer },
+		{ binding::ssbo::cullTables, tablesBuffer }, { binding::ssbo::cullCommands, commandsBuffer }, { binding::ssbo::cullDrawn, drawnBuffer.id } };
+	static_assert(std::size(bindings) == binding::ssbo::cullCount);
+	for (const auto& [point, buffer] : bindings) {
+		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, static_cast<GLuint>(point), buffer);
 	}
 	cullShader->Bind();
 	cullShader->SetUniform3fv("eye", eye);
-	glUniform4fv(glGetUniformLocation(cullShader->GetRendererID(), "planes"), 6, &frustum.Planes()[0].x);
+	cullShader->SetUniform4fvArray("planes", 6, &frustum.Planes()[0]);
 	cullShader->SetUniform1f("heightScale", settings.heightScale);
 	glm::vec4 squared[vegetation::layerCount];
 	for (int l = 0; l < vegetation::layerCount; l++) {
@@ -739,11 +758,15 @@ bool VegetationLayer::Cull(const glm::vec3& eye, const glm::mat4& viewProjection
 		squared[l] = glm::vec4(detail, range) * units;
 		squared[l] *= squared[l];
 	}
-	glUniform4fv(glGetUniformLocation(cullShader->GetRendererID(), "rangeSquared"), vegetation::layerCount, &squared[0].x);
+	cullShader->SetUniform4fvArray("rangeSquared", vegetation::layerCount, squared);
 	cullShader->SetUniform1i("impostorsOn", impostors ? 1 : 0);
 	cullShader->SetUniform1i("groupCount", groupCount);
 	cullShader->SetUniform1i("meshCommandCount", meshCommandCount);
 	cullShader->SetUniform1i("impostorCommandCount", impostorCommandCount);
+	cullShader->SetUniform1i("variantsAt", tablesVariantsAt);
+	cullShader->SetUniform1i("meshGroupsAt", tablesMeshGroupsAt);
+	cullShader->SetUniform1i("impostorGroupsAt", tablesImpostorGroupsAt);
+	cullShader->SetUniform1i("impostorCommandsAt", commandsImpostorsAt);
 	const GLuint rangeCount = static_cast<GLuint>(rangeData.size());
 	cullShader->SetUniform1i("pass", 0);
 	glDispatchCompute(rangeCount, 1, 1);
@@ -757,7 +780,7 @@ bool VegetationLayer::Cull(const glm::vec3& eye, const glm::mat4& viewProjection
 	if (stats) {
 		StatsSlot& slot = statsRing[statsWrite];
 		if (!slot.fence && slot.buffer && groupCount > 0) {
-			glCopyNamedBufferSubData(countsBuffer, slot.buffer, 0, 0, static_cast<GLsizeiptr>(groupCount) * sizeof(GLuint));
+			glCopyNamedBufferSubData(groupsBuffer, slot.buffer, 0, 0, static_cast<GLsizeiptr>(groupCount) * sizeof(GLuint));
 			slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 			slot.groups = groupCount;
 			statsWrite = (statsWrite + 1) % statsSlots;
@@ -779,7 +802,7 @@ void VegetationLayer::DrawCulled(const FrameUniforms::Block& frame, const glm::v
 	models.SetInstanceBuffer(drawnBuffer.id);
 	const int modelCount = static_cast<int>(meshCommandFirst.size());
 
-	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, meshCommandBuffer);
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, commandsBuffer);
 	models.BeginDraw(frame, model, settings.heightScale);
 	for (int m = 0; m < modelCount; m++) {
 		if (meshCommandFirst[m] >= 0) {
@@ -787,11 +810,11 @@ void VegetationLayer::DrawCulled(const FrameUniforms::Block& frame, const glm::v
 		}
 	}
 	if (impostorCommandCount > 0) {
-		glBindBuffer(GL_DRAW_INDIRECT_BUFFER, impostorCommandBuffer);
 		models.BeginImpostorDraw(frame, model, eye, settings.heightScale);
+		const GLintptr impostorsAt = static_cast<GLintptr>(commandsImpostorsAt) * static_cast<GLintptr>(sizeof(GLuint));
 		for (int m = 0; m < modelCount; m++) {
 			if (impostorCommandFirst[m] >= 0) {
-				models.DrawImpostorsIndirect(m, impostorCommandFirst[m]);
+				models.DrawImpostorsIndirect(m, impostorCommandFirst[m], impostorsAt);
 			}
 		}
 	}

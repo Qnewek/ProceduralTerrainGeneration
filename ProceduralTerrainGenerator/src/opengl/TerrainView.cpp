@@ -184,15 +184,10 @@ void TerrainView::SetFrameUniforms(Shader& shader, FrameUniforms& frame, const F
 	shader.SetUniform1i("screenSpaceTess", !settings.map2d);
 	shader.SetUniform1f("tessPixels", settings.tessPixels);
 	shader.SetUniform1f("viewportHeight", static_cast<float>(viewport[3]));
+	//The other maps have fixed units (layout(binding) from common/bindings.glsl); the material arrays are bound once per frame by
+	//TerrainMaterials::Bind
 	shader.SetUniform1i("heightMap", heightUnit);
-	shader.SetUniform1i("biomeMap", static_cast<int>(Layer::BIOMES));
-	shader.SetUniform1i("surfaceMap", surfaceUnit);
-	//The material arrays are bound once per frame by TerrainMaterials::Bind
-	shader.SetUniform1i("materialAlbedo", TerrainMaterials::albedoUnit);
-	shader.SetUniform1i("materialDetail", TerrainMaterials::detailUnit);
-	shader.SetUniform1i("splatMap", splatUnit);
 	shader.SetUniform1i("useSplat", 0);
-	shader.SetUniform1i("landCoverMap", landCoverUnit);
 	shader.SetUniform1i("useLandCover", 0);
 }
 
@@ -219,7 +214,7 @@ TextureClass& TerrainView::LayerTexture(Layer layer, int _width, int _height)
 {
 	std::unique_ptr<TextureClass>& texture = textures[static_cast<int>(layer)];
 	if (!texture || texture->GetWidth() != _width || texture->GetHeight() != _height) {
-		texture = std::make_unique<TextureClass>(_width, _height, layer == Layer::BIOMES ? GL_RGBA32F : GL_R32F);
+		texture = std::make_unique<TextureClass>(_width, _height, layer == Layer::BIOMES ? GpuHeightGenerator::colorFormat : GL_R32F);
 	}
 	if (layer != Layer::BIOMES) {
 		surfaceOutdated[static_cast<int>(layer)] = true;
@@ -259,7 +254,7 @@ void TerrainView::UpdateSurface(Layer heightLayer)
 	const TextureClass& heightMap = *textures[index];
 	std::unique_ptr<TextureClass>& surface = surfaces[index];
 	if (!surface || surface->GetWidth() != heightMap.GetWidth() || surface->GetHeight() != heightMap.GetHeight()) {
-		surface = std::make_unique<TextureClass>(heightMap.GetWidth(), heightMap.GetHeight(), GL_RGBA32F);
+		surface = std::make_unique<TextureClass>(heightMap.GetWidth(), heightMap.GetHeight(), GpuSurfacePass::format);
 		surfaceOutdated[index] = true;
 	}
 	if (surfaceOutdated[index]) {

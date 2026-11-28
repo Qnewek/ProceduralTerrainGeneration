@@ -1,13 +1,15 @@
 //Terrain materials (TerrainMaterials): two texture arrays with one layer per material and their parameters.
 //The arrays and the block are bound once per frame by TerrainMaterials::Bind.
 
+#include "bindings.glsl"
+
 //materialAlbedo: RGB = albedo, A = height; materialDetail: RG = normal XY (OpenGL convention), B = roughness, A = ambient occlusion
-uniform sampler2DArray materialAlbedo;
-uniform sampler2DArray materialDetail;
+layout(binding = UNIT_MATERIAL_ALBEDO) uniform sampler2DArray materialAlbedo;
+layout(binding = UNIT_MATERIAL_DETAIL) uniform sampler2DArray materialDetail;
 
 //MAX_MATERIALS = TerrainMaterials::maxMaterials; the layout mirrors TerrainMaterials::Block
 #define MAX_MATERIALS 16
-layout(std140, binding = 0) uniform TerrainMaterialBlock {
+layout(std140, binding = UBO_TERRAIN_MATERIALS) uniform TerrainMaterialBlock {
     vec4 materialParams[MAX_MATERIALS];     //x = 1 / tileSize, y = material that replaces this one on steep slopes, z = grass on it
     int materialCount;
     int previewMaterial;                    //material drawn everywhere without biomes
@@ -51,8 +53,9 @@ const float SKIP_PROJECTION = 0.01;
 
 //Call in uniform control flow (derivatives). Flat terrain uses the projection from above only; on slopes between
 //triplanarStart and triplanarEnd the side projections fade in, so steep rock is not stretched
+//@param slope - angle of surfaceNormal to the vertical, acos(surfaceNormal.y) (radians; the caller computes it once for the cliffs too)
 //@param viewDistance - distance from the camera in world units before modelScale
-SurfaceSampling surfaceSampling(vec3 terrainPos, vec3 surfaceNormal, float viewDistance)
+SurfaceSampling surfaceSampling(vec3 terrainPos, vec3 surfaceNormal, float slope, float viewDistance)
 {
     SurfaceSampling s;
     s.position = terrainPos;
@@ -62,7 +65,6 @@ SurfaceSampling surfaceSampling(vec3 terrainPos, vec3 surfaceNormal, float viewD
     s.farBlend = farUvMix * smoothstep(farUvStart, max(farUvEnd, farUvStart + 1.0e-3), viewDistance);
     s.averageBlend = smoothstep(averageStart, max(averageEnd, averageStart + 1.0e-3), viewDistance);
 
-    float slope = acos(clamp(surfaceNormal.y, -1.0, 1.0));
     float side = triplanarEnd > triplanarStart ? smoothstep(triplanarStart, triplanarEnd, slope) : (slope >= triplanarStart ? 1.0 : 0.0);
     vec3 triplanar = pow(abs(surfaceNormal), vec3(4.0));
     triplanar /= triplanar.x + triplanar.y + triplanar.z;
@@ -166,22 +168,12 @@ MaterialSample sampleMaterial(int material, SurfaceSampling p)
     return s;
 }
 
-//Value noise in [-1, 1] for the macro variation (cheap hash, no tables)
-float materialHash(vec2 p)
-{
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
+#include "hash_noise.glsl"
 
+//Value noise in [-1, 1] for the macro variation (cheap hash, no tables)
 float materialValueNoise(vec2 p)
 {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = materialHash(i), b = materialHash(i + vec2(1.0, 0.0));
-    float c = materialHash(i + vec2(0.0, 1.0)), d = materialHash(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+    return valueNoise(p) * 2.0 - 1.0;
 }
 
 float macroNoise(vec2 p)

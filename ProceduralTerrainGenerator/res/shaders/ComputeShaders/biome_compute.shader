@@ -10,7 +10,7 @@
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
-layout(rgba32f, binding = 0) uniform writeonly image2D colorMap;
+layout(rgba8, binding = 0) uniform writeonly image2D colorMap;		// GpuHeightGenerator::colorFormat
 layout(r32i, binding = 1) uniform writeonly iimage2D idMap;
 // Layer l holds the weights of materials 4l to 4l + 3 (MAX_MATERIALS / 4 layers)
 layout(rgba8, binding = 2) uniform writeonly image2DArray splatMap;

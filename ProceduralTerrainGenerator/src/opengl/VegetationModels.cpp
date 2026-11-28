@@ -13,6 +13,7 @@
 #include "stb_image.h"
 #include "glm/gtc/matrix_transform.hpp"
 
+#include "GpuBindings.h"
 #include "Impostor.h"
 #include "LightSource.h"
 
@@ -23,10 +24,11 @@ namespace {
 	constexpr unsigned char noOcclusion = 255;
 	//Models loaded at the same time; a large tree takes a few hundred MB while its levels are built
 	constexpr unsigned int maxWorkers = 4;
-	constexpr int albedoUnit = 7;
-	constexpr int detailUnit = 8;
-	constexpr int impostorAlbedoUnit = 9;
-	constexpr int impostorNormalUnit = 10;
+	//Texture units of the maps (layout(binding) in the shaders)
+	constexpr int albedoUnit = binding::unit::plantAlbedo;
+	constexpr int detailUnit = binding::unit::plantDetail;
+	constexpr int impostorAlbedoUnit = binding::unit::impostorAlbedo;
+	constexpr int impostorNormalUnit = binding::unit::impostorNormal;
 	constexpr int previewSize = 512;
 
 	//Instance attributes (VegetationModels::GpuInstance) at two consecutive locations from a binding with divisor 1
@@ -587,12 +589,10 @@ void VegetationModels::BeginImpostorDraw(const FrameUniforms::Block& frameBlock,
 	impostorShader->SetUniform1f("heightScale", heightScale);
 	impostorShader->SetModel(model);
 	impostorShader->SetUniform3fv("eye", eye);
-	impostorShader->SetUniform1i("impostorAlbedo", impostorAlbedoUnit);
-	impostorShader->SetUniform1i("impostorNormal", impostorNormalUnit);
 	impostorShader->SetUniform1i("frames", impostorFrames);
 }
 
-void VegetationModels::DrawImpostorsIndirect(int modelIndex, int firstCommand)
+void VegetationModels::DrawImpostorsIndirect(int modelIndex, int firstCommand, GLintptr commandsAt)
 {
 	const Model& model = models[modelIndex];
 	if (model.state != State::READY || !model.impostorAlbedo) {
@@ -606,12 +606,13 @@ void VegetationModels::DrawImpostorsIndirect(int modelIndex, int firstCommand)
 		spheres[v] = glm::vec4(center, radius);
 	}
 	impostorShader->Bind();
-	glUniform4fv(glGetUniformLocation(impostorShader->GetRendererID(), "variantSpheres"), maxImpostorVariants, &spheres[0].x);
+	impostorShader->SetUniform4fvArray("variantSpheres", maxImpostorVariants, spheres);
 	glBindTextureUnit(impostorAlbedoUnit, model.impostorAlbedo);
 	glBindTextureUnit(impostorNormalUnit, model.impostorNormal);
 	glVertexArrayVertexBuffer(impostorVao, 0, instanceBuffer, 0, sizeof(GpuInstance));
 	glBindVertexArray(impostorVao);
-	glMultiDrawArraysIndirect(GL_TRIANGLE_STRIP, reinterpret_cast<const void*>(static_cast<uintptr_t>(firstCommand) * 4 * sizeof(GLuint)),
+	glMultiDrawArraysIndirect(GL_TRIANGLE_STRIP,
+		reinterpret_cast<const void*>(static_cast<uintptr_t>(commandsAt) + static_cast<uintptr_t>(firstCommand) * 4 * sizeof(GLuint)),
 		static_cast<GLsizei>(model.variants.size()), 0);
 	glBindVertexArray(0);
 }
@@ -683,8 +684,6 @@ void VegetationModels::BeginDraw(const FrameUniforms::Block& frameBlock, const g
 	frameUniforms.Upload(frameBlock);
 	shader->SetUniform1f("heightScale", heightScale);
 	shader->SetModel(model);
-	shader->SetUniform1i("albedoMap", albedoUnit);
-	shader->SetUniform1i("detailMap", detailUnit);
 	shader->SetUniform1f("normalStrength", normalStrength);
 	shader->SetUniform1f("specularStrength", specularStrength);
 	shader->SetUniform1i("bake", 0);
