@@ -115,10 +115,11 @@ namespace heightmap {
 			const unsigned sourceBits = header.info_png.color.bitdepth;
 
 			//lodepng does not convert color to greyscale and converts to 16 bits only from 16 bits,
-			//so every file is decoded to RGBA of its own precision and turned into samples here
+			//so greyscale PNGs are decoded as LCT_GREY (8 or 16 bit) and color/palette PNGs as LCT_RGBA
 			const bool wide = sourceBits == 16;
+			const bool grey = sourceType == LCT_GREY;
 			lodepng::State state;
-			state.info_raw.colortype = LCT_RGBA;
+			state.info_raw.colortype = grey ? LCT_GREY : LCT_RGBA;
 			state.info_raw.bitdepth = wide ? 16 : 8;
 			std::vector<unsigned char> pixels;
 			result = lodepng::decode(pixels, width, height, state, file);
@@ -130,7 +131,16 @@ namespace heightmap {
 			HeightField map(static_cast<int>(width), static_cast<int>(height));
 			for (size_t i = 0; i < map.Size(); i++) {
 				uint32_t sample = 0;
-				if (wide) {
+				if (grey) {
+					if (wide) {
+						const unsigned char* p = &pixels[i * 2];
+						sample = static_cast<uint32_t>((p[0] << 8) | p[1]);
+					}
+					else {
+						sample = static_cast<uint32_t>(pixels[i]) * 257u;
+					}
+				}
+				else if (wide) {
 					const unsigned char* p = &pixels[i * 8];
 					sample = (((p[0] << 8) | p[1]) + ((p[2] << 8) | p[3]) + ((p[4] << 8) | p[5])) / 3u;
 				}
@@ -361,8 +371,21 @@ namespace heightmap {
 			}
 		}
 
-		bool ReadTiff(const std::filesystem::path& path, HeightField& out, std::vector<uint8_t>& missing, ImportInfo& info, std::string& error)
+		bool ValidateCrop(const PixelRect& c, int width, int height, std::string& error)
 		{
+			const long long right = static_cast<long long>(c.x) + c.width, bottom = static_cast<long long>(c.y) + c.height;
+			if (c.x < 0 || c.y < 0 || c.width < 1 || c.height < 1 || right > width || bottom > height) {
+				error = "The crop " + std::to_string(c.width) + "x" + std::to_string(c.height) + " at (" + std::to_string(c.x) + ", " + std::to_string(c.y)
+					+ ") lies outside the file (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+				return false;
+			}
+			return true;
+		}
+
+		bool ReadTiff(const std::filesystem::path& path, const std::optional<PixelRect>& crop, HeightField& out, std::vector<uint8_t>& missing,
+			ImportInfo& info, bool& cropped, std::string& error)
+		{
+			cropped = false;
 			TiffHandle tif = OpenTiff(path, error);
 			if (!tif) {
 				return false;
@@ -372,17 +395,29 @@ namespace heightmap {
 			if (!ReadTiffHeader(tif.get(), layout, header, error)) {
 				return false;
 			}
+			int rx = 0, ry = 0, rw = header.width, rh = header.height;
+			if (crop) {
+				if (!ValidateCrop(*crop, header.width, header.height, error)) {
+					return false;
+				}
+				rx = crop->x;
+				ry = crop->y;
+				rw = crop->width;
+				rh = crop->height;
+				cropped = true;
+			}
 			const std::optional<double> noData = NoDataOf(tif.get());
 			const float noDataValue = noData ? static_cast<float>(*noData) : 0.0f;
-			HeightField map(header.width, header.height);
+			HeightField map(rw, rh);
 			missing.assign(map.Size(), 0);
 			const int bytes = layout.bits / 8;
 			auto store = [&](uint32_t x, uint32_t y, const unsigned char* p) {
 				const float v = static_cast<float>(SampleAt(p, layout));
-				const size_t i = static_cast<size_t>(y) * header.width + x;
+				const size_t i = static_cast<size_t>(y - static_cast<uint32_t>(ry)) * rw + (x - static_cast<uint32_t>(rx));
 				missing[i] = !std::isfinite(v) || std::abs(v) >= hugeSample || (noData && v == noDataValue);
 				map[i] = missing[i] ? 0.0f : v;
 			};
+			const uint32_t endX = static_cast<uint32_t>(rx + rw), endY = static_cast<uint32_t>(ry + rh);
 			if (TIFFIsTiled(tif.get())) {
 				uint32_t tileWidth = 0, tileHeight = 0;
 				TIFFGetField(tif.get(), TIFFTAG_TILEWIDTH, &tileWidth);
@@ -399,14 +434,20 @@ namespace heightmap {
 					return false;
 				}
 				std::vector<unsigned char> tile(static_cast<size_t>(tileSize));
-				for (uint32_t ty = 0; ty < layout.height; ty += tileHeight) {
-					for (uint32_t tx = 0; tx < layout.width; tx += tileWidth) {
+				const uint32_t firstTx = (static_cast<uint32_t>(rx) / tileWidth) * tileWidth;
+				const uint32_t firstTy = (static_cast<uint32_t>(ry) / tileHeight) * tileHeight;
+				for (uint32_t ty = firstTy; ty < endY; ty += tileHeight) {
+					for (uint32_t tx = firstTx; tx < endX; tx += tileWidth) {
 						if (TIFFReadTile(tif.get(), tile.data(), tx, ty, 0, 0) < 0) {
 							error = "Cannot read a tile of the TIFF" + tifffile::LastErrorSuffix();
 							return false;
 						}
-						for (uint32_t y = 0; y < tileHeight && ty + y < layout.height; y++) {
-							for (uint32_t x = 0; x < tileWidth && tx + x < layout.width; x++) {
+						const uint32_t yStart = ty < static_cast<uint32_t>(ry) ? static_cast<uint32_t>(ry) - ty : 0;
+						const uint32_t yEnd = std::min(tileHeight, endY - ty);
+						const uint32_t xStart = tx < static_cast<uint32_t>(rx) ? static_cast<uint32_t>(rx) - tx : 0;
+						const uint32_t xEnd = std::min(tileWidth, endX - tx);
+						for (uint32_t y = yStart; y < yEnd; y++) {
+							for (uint32_t x = xStart; x < xEnd; x++) {
 								store(tx + x, ty + y, &tile[(static_cast<size_t>(y) * tileWidth + x) * bytes]);
 							}
 						}
@@ -422,12 +463,12 @@ namespace heightmap {
 					return false;
 				}
 				std::vector<unsigned char> row(static_cast<size_t>(rowSize));
-				for (uint32_t y = 0; y < layout.height; y++) {
+				for (uint32_t y = static_cast<uint32_t>(ry); y < endY; y++) {
 					if (TIFFReadScanline(tif.get(), row.data(), y, 0) < 0) {
 						error = "Cannot read a row of the TIFF" + tifffile::LastErrorSuffix();
 						return false;
 					}
-					for (uint32_t x = 0; x < layout.width; x++) {
+					for (uint32_t x = static_cast<uint32_t>(rx); x < endX; x++) {
 						store(x, y, &row[static_cast<size_t>(x) * bytes]);
 					}
 				}
@@ -622,14 +663,12 @@ namespace heightmap {
 
 		//The part kept, its missing samples and the size of the map, the same for every format.
 		//Cropping first: holes are filled only where they are kept, and the rest of a large file costs no time
-		bool Finish(HeightField& map, std::vector<uint8_t>& missing, const ImportOptions& options, ImportInfo& info, std::string& error)
+		bool Finish(HeightField& map, std::vector<uint8_t>& missing, const ImportOptions& options, ImportInfo& info, bool alreadyCropped,
+			std::string& error)
 		{
-			if (options.crop) {
+			if (options.crop && !alreadyCropped) {
 				const PixelRect& c = *options.crop;
-				const long long right = static_cast<long long>(c.x) + c.width, bottom = static_cast<long long>(c.y) + c.height;
-				if (c.x < 0 || c.y < 0 || c.width < 1 || c.height < 1 || right > map.GetWidth() || bottom > map.GetHeight()) {
-					error = "The crop " + std::to_string(c.width) + "x" + std::to_string(c.height) + " at (" + std::to_string(c.x) + ", " + std::to_string(c.y)
-						+ ") lies outside the file (" + std::to_string(map.GetWidth()) + "x" + std::to_string(map.GetHeight()) + ")";
+				if (!ValidateCrop(c, map.GetWidth(), map.GetHeight(), error)) {
 					return false;
 				}
 				if (c.width != map.GetWidth() || c.height != map.GetHeight()) {
@@ -766,9 +805,10 @@ namespace heightmap {
 		HeightField map;
 		ImportInfo read;
 		std::vector<uint8_t> missing;
+		bool cropped = false;
 		bool ok = false;
 		if (IsTiff(extension)) {
-			ok = ReadTiff(path, map, missing, read, error);
+			ok = ReadTiff(path, options.crop, map, missing, read, cropped, error);
 		}
 		else {
 			std::vector<unsigned char> file;
@@ -785,7 +825,7 @@ namespace heightmap {
 				ok = IsPng(extension) ? ReadPng(file, options.range, map, read, error) : ReadR16(path, file, options.range, map, read, error);
 			}
 		}
-		if (!ok || !Finish(map, missing, options, read, error)) {
+		if (!ok || !Finish(map, missing, options, read, cropped, error)) {
 			return false;
 		}
 		if (IsAsc(extension)) {

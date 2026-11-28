@@ -3,13 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <execution>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <queue>
+#include <unordered_map>
 #include <utility>
 
-#include "DemTools.h"
 #include "GenerationJob.h"
+#include "GridOps.h"
 
 namespace hydrology {
 	namespace {
@@ -70,16 +73,20 @@ namespace hydrology {
 					const glm::vec2 q(static_cast<float>(x), static_cast<float>(y));
 					const float t = length2 > 0.0f ? std::clamp(glm::dot(q - s.a, ab) / length2, 0.0f, 1.0f) : 0.0f;
 					const glm::vec2 offset = (s.a + ab * t - q) * cellSize;
-					const float distance = glm::length(offset);
+					const float dist2 = glm::dot(offset, offset);
 					RiverTexel& r = rivers.At(x, y);
-					if (distance < r.distance) {
-						r = { offset.x, offset.y, distance, glm::mix(s.widthA, s.widthB, t) };
-						LevelTexel& level = net.levels.At(x, y);
-						level.river = glm::mix(s.levelA, s.levelB, t);
-						level.fallDrop = s.fallDrop;
-						level.fallAlong = s.fallDrop > 0.0f ? s.fallDrop * glm::dot(s.fallPoint - q, s.fallDirection) * cellSize : 0.0f;
-						flow.foam = glm::mix(s.foamA, s.foamB, t);
-						net.flow.At(x, y) = flow;
+					const float prevDist = r.distance;
+					if (dist2 < prevDist * prevDist) {
+						const float distance = std::sqrt(dist2);
+						if (distance < prevDist) {
+							r = { offset.x, offset.y, distance, glm::mix(s.widthA, s.widthB, t) };
+							LevelTexel& level = net.levels.At(x, y);
+							level.river = glm::mix(s.levelA, s.levelB, t);
+							level.fallDrop = s.fallDrop;
+							level.fallAlong = s.fallDrop > 0.0f ? s.fallDrop * glm::dot(s.fallPoint - q, s.fallDirection) * cellSize : 0.0f;
+							flow.foam = glm::mix(s.foamA, s.foamB, t);
+							net.flow.At(x, y) = flow;
+						}
 					}
 				}
 			}
@@ -155,9 +162,13 @@ namespace hydrology {
 		d.area.assign(count, 1.0f);
 		auto finiteHeight = [&](size_t i) { return std::isfinite(terrain[i]) ? terrain[i] : 0.0f; };
 
-		//Ordered by height, then by index, so the result does not depend on the queue implementation
+		//Two-queue Priority-Flood (Barnes et al. 2014): unraised cells enter the reserved min-heap open, while cells clamped to nextMin
+		//leave in BFS order via FIFO pit without heap push/pop overhead. d.order remains monotonically non-decreasing in filled height.
 		using Entry = std::pair<float, int>;
-		std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+		std::vector<Entry> openStorage;
+		openStorage.reserve(std::min<size_t>(count, static_cast<size_t>(width) * 2 + static_cast<size_t>(height) * 2 + count / 8));
+		std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open(std::greater<Entry>{}, std::move(openStorage));
+		std::queue<int> pit;
 		std::vector<char> closed(count, 0);
 		const auto seed = [&](int i) {
 			if (!closed[i]) {
@@ -183,16 +194,24 @@ namespace hydrology {
 		}
 
 		//Priority flood + epsilon: a cell reached from a lower one is raised just above it, so every cell has a lower neighbour.
-		//Cells leave the queue in non-decreasing filled height, so a receiver (strictly lower) always comes earlier in order
+		//Cells leave the queues in non-decreasing filled height, so a receiver (strictly lower) always comes earlier in order
 		size_t popped = 0;
-		while (!open.empty()) {
+		while (!open.empty() || !pit.empty()) {
 			if ((popped++ & 4095u) == 0 && IsCancelled(cancel)) {
 				return {};
 			}
-			const int c = open.top().second;
-			open.pop();
+			int c = 0;
+			if (!pit.empty() && (open.empty() || d.filled[pit.front()] <= open.top().first)) {
+				c = pit.front();
+				pit.pop();
+			}
+			else {
+				c = open.top().second;
+				open.pop();
+			}
 			d.order.push_back(c);
 			const int x = c % width, y = c / width;
+			const float nextMin = std::nextafter(d.filled[c], std::numeric_limits<float>::infinity());
 			for (int k = 0; k < neighbourCount; k++) {
 				const int nx = x + dx[k], ny = y + dy[k];
 				if (nx < 0 || ny < 0 || nx >= width || ny >= height) {
@@ -204,32 +223,44 @@ namespace hydrology {
 				}
 				closed[n] = 1;
 				const float h = finiteHeight(static_cast<size_t>(n));
-				d.filled[n] = std::max(h, std::nextafter(d.filled[c], std::numeric_limits<float>::infinity()));
 				d.lakeLevel[n] = std::max(h, d.lakeLevel[c]);
-				open.push({ d.filled[n], n });
+				if (h <= nextMin) {
+					d.filled[n] = nextMin;
+					pit.push(n);
+				}
+				else {
+					d.filled[n] = h;
+					open.push({ h, n });
+				}
 			}
 		}
 
-		//Steepest descent on the filled surface; outlets (seeds) keep -1
-		for (int y = 0; y < height; y++) {
-			if (IsCancelled(cancel)) {
-				return {};
-			}
-			for (int x = 0; x < width; x++) {
-				const int c = y * width + x;
-				const bool border = x == 0 || y == 0 || x == width - 1 || y == height - 1;
-				if (border || finiteHeight(static_cast<size_t>(c)) < waterHeight) {
-					continue;
+		//Steepest descent on the filled surface; border and sea outlets keep -1
+		if (width > 2 && height > 2) {
+			std::vector<int> rows(static_cast<size_t>(height - 2));
+			std::iota(rows.begin(), rows.end(), 1);
+			std::for_each(std::execution::par, rows.begin(), rows.end(), [&](int y) {
+				if (IsCancelled(cancel)) {
+					return;
 				}
-				float steepest = 0.0f;
-				for (int k = 0; k < neighbourCount; k++) {
-					const int n = (y + dy[k]) * width + x + dx[k];
-					const float slope = (d.filled[c] - d.filled[n]) / neighbourDistance[k];
-					if (slope > steepest) {
-						steepest = slope;
-						d.receiver[c] = n;
+				for (int x = 1; x < width - 1; x++) {
+					const int c = y * width + x;
+					if (finiteHeight(static_cast<size_t>(c)) < waterHeight) {
+						continue;
+					}
+					float steepest = 0.0f;
+					for (int k = 0; k < neighbourCount; k++) {
+						const int n = (y + dy[k]) * width + x + dx[k];
+						const float slope = (d.filled[c] - d.filled[n]) / neighbourDistance[k];
+						if (slope > steepest) {
+							steepest = slope;
+							d.receiver[c] = n;
+						}
 					}
 				}
+			});
+			if (IsCancelled(cancel)) {
+				return {};
 			}
 		}
 
@@ -250,20 +281,21 @@ namespace hydrology {
 		Network net;
 		net.origin = origin;
 		net.cellSize = cellSize;
-		net.rivers.Resize(width, height);
-		net.levels.Resize(width, height);
-		net.flow.Resize(width, height);
-		net.ground = terrain;
 		if (count == 0 || !(cellSize > 0.0f) || !std::isfinite(cellSize) || !std::isfinite(waterHeight)
 			|| !(config.sourceArea > 0.0f) || !std::isfinite(config.sourceArea) || IsCancelled(cancel)) {
+			net.rivers.Resize(width, height);
+			net.levels.Resize(width, height);
+			net.flow.Resize(width, height);
+			net.ground = terrain;
 			return net;
 		}
-		const Drainage d = Drain(terrain, waterHeight, cancel);
+		Drainage d = Drain(terrain, waterHeight, cancel);
 		if (d.order.empty() || IsCancelled(cancel)) {
 			return {};
 		}
+		d.filled = HeightField{};
 
-		std::vector<char> lake(count, 0), river(count, 0);
+		std::vector<char> lake(count, 0);
 		const float cellArea = cellSize * cellSize;
 		auto finiteHeight = [&](size_t i) { return std::isfinite(terrain[i]) ? terrain[i] : 0.0f; };
 		for (size_t c = 0; c < count; c++) {
@@ -272,167 +304,238 @@ namespace hydrology {
 		//Small lakes are land: a river may cross them (its surface at the spill level, as it never rises downstream)
 		const double minCells = std::ceil(static_cast<double>(config.minLakeArea) / static_cast<double>(cellArea));
 		net.lakes = RemoveSmallLakes(lake, width, height, static_cast<int>(std::min(minCells, static_cast<double>(count) + 1.0)));
+
+		net.levels.Resize(width, height);
+		std::vector<int> riverCells;
+		std::vector<int> riverIdx(count, -1);
 		for (size_t c = 0; c < count; c++) {
-			river[c] = d.receiver[c] >= 0 && !lake[c] && finiteHeight(c) >= waterHeight && d.area[c] * cellArea >= config.sourceArea;
 			if (lake[c]) {
 				net.levels[c].lake = d.lakeLevel[c];
 				net.lakeCells++;
 			}
+			else if (d.receiver[c] >= 0 && finiteHeight(c) >= waterHeight && d.area[c] * cellArea >= config.sourceArea) {
+				riverIdx[c] = static_cast<int>(riverCells.size());
+				riverCells.push_back(static_cast<int>(c));
+			}
 		}
+		const size_t rCount = riverCells.size();
+		net.riverCells = static_cast<int>(rCount);
 
 		//Surface where a river ends (a lake, the sea or the border of the region)
 		const auto endLevel = [&](int c) {
 			return lake[c] ? d.lakeLevel[c] : std::max(d.lakeLevel[c] - config.surfaceDrop, waterHeight);
 		};
-		//Receivers come first, so a river never rises downstream
-		std::vector<float> level(count, 0.0f), halfWidth(count, 0.0f);
+
+		//Compact topological order over river cells only (downstream receivers come before upstream donors)
+		std::vector<int> riverOrder;
+		riverOrder.reserve(rCount);
 		for (const int c : d.order) {
-			if (!river[c]) {
-				continue;
+			const int idx = riverIdx[static_cast<size_t>(c)];
+			if (idx >= 0) {
+				riverOrder.push_back(idx);
 			}
-			const int r = d.receiver[c];
-			level[c] = std::max(std::max(d.lakeLevel[c] - config.surfaceDrop, waterHeight), river[r] ? level[r] : endLevel(r));
-			halfWidth[c] = std::clamp(config.minHalfWidth * std::sqrt(d.area[c] * cellArea / config.sourceArea), config.minHalfWidth,
-				std::max(config.minHalfWidth, config.maxHalfWidth));
-			net.riverCells++;
+		}
+		d.order.clear();
+		d.order.shrink_to_fit();
+
+		std::vector<int> receiverCell(rCount), receiverRiver(rCount, -1);
+		std::vector<float> endLevelVal(rCount, 0.0f);
+		for (size_t i = 0; i < rCount; i++) {
+			const int r = d.receiver[static_cast<size_t>(riverCells[i])];
+			receiverCell[i] = r;
+			receiverRiver[i] = riverIdx[static_cast<size_t>(r)];
+			if (receiverRiver[i] < 0) {
+				endLevelVal[i] = endLevel(r);
+			}
+		}
+
+		//Receivers come first, so a river never rises downstream
+		std::vector<float> level(rCount, 0.0f), halfWidth(rCount, 0.0f);
+		for (const int i : riverOrder) {
+			const int ri = receiverRiver[static_cast<size_t>(i)];
+			const float recLevel = ri >= 0 ? level[static_cast<size_t>(ri)] : endLevelVal[static_cast<size_t>(i)];
+			const int c = riverCells[static_cast<size_t>(i)];
+			level[static_cast<size_t>(i)] = std::max(std::max(d.lakeLevel[static_cast<size_t>(c)] - config.surfaceDrop, waterHeight), recLevel);
+			halfWidth[static_cast<size_t>(i)] = std::clamp(config.minHalfWidth * std::sqrt(d.area[static_cast<size_t>(c)] * cellArea / config.sourceArea),
+				config.minHalfWidth, std::max(config.minHalfWidth, config.maxHalfWidth));
 		}
 
 		//Main donor of every river cell: the river draining the largest area into it; sources have none
-		std::vector<int> up(count, -1);
-		for (size_t c = 0; c < count; c++) {
-			const int r = d.receiver[c];
-			if (river[c] && river[r] && (up[r] < 0 || d.area[c] > d.area[up[r]])) {
-				up[r] = static_cast<int>(c);
+		std::vector<int> up(rCount, -1);
+		for (size_t i = 0; i < rCount; i++) {
+			const int ri = receiverRiver[i];
+			if (ri >= 0 && (up[static_cast<size_t>(ri)] < 0
+				|| d.area[static_cast<size_t>(riverCells[i])] > d.area[static_cast<size_t>(riverCells[up[static_cast<size_t>(ri)]])])) {
+				up[static_cast<size_t>(ri)] = static_cast<int>(i);
 			}
 		}
+
+		//Release large drainage scratch arrays before meander/waterfall/rasterization
+		d.area.clear();
+		d.area.shrink_to_fit();
+		d.receiver.clear();
+		d.receiver.shrink_to_fit();
+		d.lakeLevel = HeightField{};
+		lake.clear();
+		lake.shrink_to_fit();
+		riverIdx.clear();
+		riverIdx.shrink_to_fit();
+
 		const auto center = [&](int c) { return glm::vec2(static_cast<float>(c % width), static_cast<float>(c / width)); };
-		std::vector<glm::vec2> point(count, glm::vec2(0.0f));
-		for (size_t c = 0; c < count; c++) {
-			point[c] = center(static_cast<int>(c));
+		std::vector<glm::vec2> point(rCount);
+		for (size_t i = 0; i < rCount; i++) {
+			point[i] = center(riverCells[i]);
 		}
 
-		//Bends across the course, then smoothing along it; sources and the ends (lake, sea) stay in place
-		const float amplitude = config.meander / cellSize;
-		if (amplitude > 0.0f) {
-			std::vector<glm::vec2> bent = point;
-			for (size_t c = 0; c < count; c++) {
-				if (!river[c] || up[c] < 0) {
-					continue;
+		const auto endPos = [&](size_t i) {
+			const int ri = receiverRiver[i];
+			return ri >= 0 ? point[static_cast<size_t>(ri)] : center(receiverCell[i]);
+		};
+		const auto endLevelOf = [&](size_t i) {
+			const int ri = receiverRiver[i];
+			return ri >= 0 ? level[static_cast<size_t>(ri)] : endLevelVal[i];
+		};
+
+		//Bends across the course, then smoothing along it using a reusable ping-pong buffer over river cells only
+		if ((config.meander / cellSize) > 0.0f || config.smoothing > 0) {
+			std::vector<glm::vec2> nextPoint(rCount);
+			const float amplitude = config.meander / cellSize;
+			if (amplitude > 0.0f) {
+				nextPoint = point;
+				for (size_t i = 0; i < rCount; i++) {
+					if (up[i] < 0) {
+						continue;
+					}
+					const glm::vec2 along = endPos(i) - point[static_cast<size_t>(up[i])];
+					if (glm::dot(along, along) <= 0.0f) {
+						continue;
+					}
+					const glm::vec2 across = glm::normalize(glm::vec2(-along.y, along.x));
+					nextPoint[i] = point[i] + across * amplitude * ValueNoise(point[i] / meanderWavelength);
 				}
-				const glm::vec2 along = point[d.receiver[c]] - point[up[c]];
-				if (glm::dot(along, along) <= 0.0f) {
-					continue;
-				}
-				const glm::vec2 across = glm::normalize(glm::vec2(-along.y, along.x));
-				bent[c] = point[c] + across * amplitude * ValueNoise(point[c] / meanderWavelength);
+				point.swap(nextPoint);
 			}
-			point = std::move(bent);
-		}
-		for (int pass = 0; pass < config.smoothing; pass++) {
-			std::vector<glm::vec2> smoothed = point;
-			for (size_t c = 0; c < count; c++) {
-				if (river[c] && up[c] >= 0) {
-					smoothed[c] = 0.25f * point[up[c]] + 0.5f * point[c] + 0.25f * point[d.receiver[c]];
+			for (int pass = 0; pass < config.smoothing; pass++) {
+				nextPoint = point;
+				for (size_t i = 0; i < rCount; i++) {
+					if (up[i] >= 0) {
+						nextPoint[i] = 0.25f * point[static_cast<size_t>(up[i])] + 0.5f * point[i] + 0.25f * endPos(i);
+					}
 				}
+				point.swap(nextPoint);
 			}
-			point = std::move(smoothed);
 		}
 
-		const auto end = [&](int c) { return river[d.receiver[c]] ? point[d.receiver[c]] : center(d.receiver[c]); };
-		const auto endLevelOf = [&](int c) { return river[d.receiver[c]] ? level[d.receiver[c]] : endLevel(d.receiver[c]); };
-		const auto segmentSlope = [&](int c) {
-			const float length = glm::length(end(c) - point[c]) * cellSize;
-			return length > 0.0f ? std::max(level[c] - endLevelOf(c), 0.0f) / length : 0.0f;
+		const auto segmentSlope = [&](size_t i) {
+			const float length = glm::length(endPos(i) - point[i]) * cellSize;
+			return length > 0.0f ? std::max(level[i] - endLevelOf(i), 0.0f) / length : 0.0f;
 		};
 
 		//Waterfalls: runs of steep segments (gaps of up to 2 gentle ones joined) keep the level of their head, the rest lies at the level of the
 		//bottom of the run; the fall at the head is attached to the segments within 2 of it (see LevelTexel)
-		std::vector<int> fallAt(count, -1);			//fall attached to the segment from the cell
-		std::vector<char> startAbove(count, 0);		//the start of the segment lies upstream of the fall line (the head counts as upstream)
-		std::vector<char> endAbove(count, 0);		//its end too
-		std::vector<float> fallFoam(count, 0.0f);
-		if (config.waterfalls) {
+		std::vector<int> fallAt(rCount, -1);			//fall attached to the segment from the cell
+		std::vector<char> startAbove(rCount, 0);		//the start of the segment lies upstream of the fall line (the head counts as upstream)
+		std::vector<char> endAbove(rCount, 0);		//its end too
+		std::vector<float> fallFoam(rCount, 0.0f);
+		if (config.waterfalls && rCount > 0) {
 			constexpr int far = 1 << 20;
-			std::vector<char> steep(count, 0);
-			for (size_t c = 0; c < count; c++) {
-				steep[c] = river[c] && segmentSlope(static_cast<int>(c)) > config.fallSlope;
+			std::vector<char> steep(rCount, 0);
+			for (size_t i = 0; i < rCount; i++) {
+				steep[i] = segmentSlope(i) > config.fallSlope;
 			}
 			//Segments to the nearest steep one downstream (1 = the next) and upstream (1 = a donor's)
-			std::vector<int> down(count, far), upward(count, far);
-			for (const int c : d.order) {
-				const int r = d.receiver[c];
-				if (river[c] && river[r]) {
-					down[c] = steep[r] ? 1 : std::min(down[r] + 1, far);
+			std::vector<int> down(rCount, far), upward(rCount, far);
+			for (const int i : riverOrder) {
+				const int ri = receiverRiver[static_cast<size_t>(i)];
+				if (ri >= 0) {
+					down[static_cast<size_t>(i)] = steep[static_cast<size_t>(ri)] ? 1 : std::min(down[static_cast<size_t>(ri)] + 1, far);
 				}
 			}
-			for (auto it = d.order.rbegin(); it != d.order.rend(); ++it) {
-				const int c = *it;
-				const int r = d.receiver[c];
-				if (river[c] && river[r]) {
-					upward[r] = std::min(upward[r], steep[c] ? 1 : std::min(upward[c] + 1, far));
+			for (auto it = riverOrder.rbegin(); it != riverOrder.rend(); ++it) {
+				const int i = *it;
+				const int ri = receiverRiver[static_cast<size_t>(i)];
+				if (ri >= 0) {
+					upward[static_cast<size_t>(ri)] = std::min(upward[static_cast<size_t>(ri)],
+						steep[static_cast<size_t>(i)] ? 1 : std::min(upward[static_cast<size_t>(i)] + 1, far));
 				}
 			}
-			std::vector<char> run(count, 0);
-			for (size_t c = 0; c < count; c++) {
-				run[c] = steep[c] || (river[c] && upward[c] + down[c] <= 3);
+			std::vector<char> run(rCount, 0);
+			for (size_t i = 0; i < rCount; i++) {
+				run[i] = steep[i] || (upward[i] + down[i] <= 3);
 			}
 			//Bottom of the run of every cell in it (receivers first)
-			std::vector<float> bottom(count, 0.0f);
-			for (const int c : d.order) {
-				if (run[c]) {
-					const int r = d.receiver[c];
-					bottom[c] = river[r] && run[r] ? bottom[r] : endLevelOf(c);
+			std::vector<float> bottom(rCount, 0.0f);
+			for (const int i : riverOrder) {
+				if (run[static_cast<size_t>(i)]) {
+					const int ri = receiverRiver[static_cast<size_t>(i)];
+					bottom[static_cast<size_t>(i)] = (ri >= 0 && run[static_cast<size_t>(ri)]) ? bottom[static_cast<size_t>(ri)] : endLevelOf(static_cast<size_t>(i));
 				}
 			}
-			std::vector<std::vector<int>> donors(count);
-			for (size_t c = 0; c < count; c++) {
-				if (river[c] && river[d.receiver[c]]) {
-					donors[static_cast<size_t>(d.receiver[c])].push_back(static_cast<int>(c));
+			//Compact CSR donor list over river cells
+			std::vector<int> donorOffset(rCount + 1, 0);
+			for (size_t i = 0; i < rCount; i++) {
+				const int ri = receiverRiver[i];
+				if (ri >= 0) {
+					donorOffset[static_cast<size_t>(ri) + 1]++;
 				}
 			}
-			const auto isHead = [&](size_t c) { return run[c] && (up[c] < 0 || !run[static_cast<size_t>(up[c])]); };
+			for (size_t i = 0; i < rCount; i++) {
+				donorOffset[i + 1] += donorOffset[i];
+			}
+			std::vector<int> donorIndices(static_cast<size_t>(donorOffset[rCount]));
+			std::vector<int> cursor = donorOffset;
+			for (size_t i = 0; i < rCount; i++) {
+				const int ri = receiverRiver[i];
+				if (ri >= 0) {
+					donorIndices[static_cast<size_t>(cursor[static_cast<size_t>(ri)]++)] = static_cast<int>(i);
+				}
+			}
+
+			const auto isHead = [&](size_t i) { return run[i] && (up[i] < 0 || !run[static_cast<size_t>(up[i])]); };
 			std::vector<int> heads;
-			for (size_t c = 0; c < count; c++) {
-				if (isHead(c) && level[c] > bottom[c]) {
-					heads.push_back(static_cast<int>(c));
+			for (size_t i = 0; i < rCount; i++) {
+				if (isHead(i) && level[i] > bottom[i]) {
+					heads.push_back(static_cast<int>(i));
 				}
 			}
 			std::vector<float> drops(heads.size());
-			for (size_t i = 0; i < heads.size(); i++) {
-				drops[i] = level[heads[i]] - bottom[heads[i]];
+			for (size_t k = 0; k < heads.size(); k++) {
+				const size_t h = static_cast<size_t>(heads[k]);
+				drops[k] = level[h] - bottom[h];
 			}
-			for (size_t c = 0; c < count; c++) {
-				if (run[c] && !isHead(c)) {
-					level[c] = bottom[c];
+			for (size_t i = 0; i < rCount; i++) {
+				if (run[i] && !isHead(i)) {
+					level[i] = bottom[i];
 				}
 			}
 			//A segment two falls would share takes the larger drop
-			std::vector<float> attachedDrop(count, 0.0f);
-			const auto attach = [&](int c, int fall, bool start, bool endToo) {
+			std::vector<float> attachedDrop(rCount, 0.0f);
+			const auto attach = [&](int i, int fall, bool start, bool endToo) {
 				const float drop = net.falls[static_cast<size_t>(fall)].drop;
-				if (drop > attachedDrop[c]) {
-					attachedDrop[c] = drop;
-					fallAt[c] = fall;
-					startAbove[c] = start ? 1 : 0;
-					endAbove[c] = endToo ? 1 : 0;
+				if (drop > attachedDrop[static_cast<size_t>(i)]) {
+					attachedDrop[static_cast<size_t>(i)] = drop;
+					fallAt[static_cast<size_t>(i)] = fall;
+					startAbove[static_cast<size_t>(i)] = start ? 1 : 0;
+					endAbove[static_cast<size_t>(i)] = endToo ? 1 : 0;
 				}
 			};
-			for (size_t i = 0; i < heads.size(); i++) {
-				const int h = heads[i];
-				const glm::vec2 along = end(h) - point[h];
+			for (size_t k = 0; k < heads.size(); k++) {
+				const int h = heads[k];
+				const glm::vec2 along = endPos(static_cast<size_t>(h)) - point[static_cast<size_t>(h)];
 				const glm::vec2 direction = glm::dot(along, along) > 0.0f ? glm::normalize(along) : glm::vec2(0.0f, 1.0f);
 				const int fall = static_cast<int>(net.falls.size());
-				net.falls.push_back({ origin + point[h] * cellSize, direction, drops[i] });
-				fallFoam[h] = drops[i] / cellSize;
+				net.falls.push_back({ origin + point[static_cast<size_t>(h)] * cellSize, direction, drops[k] });
+				fallFoam[static_cast<size_t>(h)] = drops[k] / cellSize;
 				attach(h, fall, true, false);
-				const int r = d.receiver[h];
-				if (river[r]) {
-					attach(r, fall, false, false);
+				const int ri = receiverRiver[static_cast<size_t>(h)];
+				if (ri >= 0) {
+					attach(ri, fall, false, false);
 				}
-				for (const int u : donors[h]) {
+				for (int du = donorOffset[static_cast<size_t>(h)]; du < donorOffset[static_cast<size_t>(h) + 1]; du++) {
+					const int u = donorIndices[static_cast<size_t>(du)];
 					attach(u, fall, true, true);
-					for (const int u2 : donors[u]) {
-						attach(u2, fall, true, true);
+					for (int du2 = donorOffset[static_cast<size_t>(u)]; du2 < donorOffset[static_cast<size_t>(u) + 1]; du2++) {
+						attach(donorIndices[static_cast<size_t>(du2)], fall, true, true);
 					}
 				}
 			}
@@ -440,37 +543,45 @@ namespace hydrology {
 
 		//Foam below falls: every point of a course gets the steepest segment slope (or waterfall) upstream of it, fading with the distance from it
 		//(donors come after their receivers in the order, so going backwards every cell is final before its receiver takes it)
-		std::vector<float> foam = fallFoam;
-		for (auto it = d.order.rbegin(); it != d.order.rend(); ++it) {
-			const int c = *it;
-			if (!river[c]) {
-				continue;
+		std::vector<float> foam = std::move(fallFoam);
+		std::unordered_map<int, float> endFoam;
+		for (auto it = riverOrder.rbegin(); it != riverOrder.rend(); ++it) {
+			const size_t i = static_cast<size_t>(*it);
+			const float length = glm::length(endPos(i) - point[i]) * cellSize;
+			const float contrib = std::max(segmentSlope(i), foam[i] * std::exp(-length / foamLength));
+			const int ri = receiverRiver[i];
+			if (ri >= 0) {
+				foam[static_cast<size_t>(ri)] = std::max(foam[static_cast<size_t>(ri)], contrib);
 			}
-			const float length = glm::length(end(c) - point[c]) * cellSize;
-			const int r = d.receiver[c];
-			foam[r] = std::max(foam[r], std::max(segmentSlope(c), foam[c] * std::exp(-length / foamLength)));
+			else {
+				float& ef = endFoam[receiverCell[i]];
+				ef = std::max(ef, contrib);
+			}
 		}
+
+		//Delay allocating the full output grids until after Drain and compact graph processing
+		net.rivers.Resize(width, height);
+		net.flow.Resize(width, height);
+		net.ground = terrain;
 
 		//The carving reaches maxHalfWidth + bankWidth texels from a course; one more cell keeps bilinear sampling inside written cells
 		const int radius = static_cast<int>(std::ceil((std::max(config.minHalfWidth, config.maxHalfWidth) + config.bankWidth) / cellSize)) + 1;
-		for (size_t c = 0; c < count; c++) {
-			if ((c & 4095u) == 0 && IsCancelled(cancel)) {
+		for (size_t i = 0; i < rCount; i++) {
+			if ((i & 4095u) == 0 && IsCancelled(cancel)) {
 				return {};
 			}
-			if (!river[c]) {
-				continue;
-			}
-			const int r = d.receiver[c];
-			Segment s{ point[c], end(static_cast<int>(c)), level[c], endLevelOf(static_cast<int>(c)), halfWidth[c],
-				river[r] ? halfWidth[r] : halfWidth[c], foam[c], foam[r] };
+			const int ri = receiverRiver[i];
+			const float foamB = ri >= 0 ? foam[static_cast<size_t>(ri)] : endFoam[receiverCell[i]];
+			Segment s{ point[i], endPos(i), level[i], endLevelOf(i), halfWidth[i],
+				ri >= 0 ? halfWidth[static_cast<size_t>(ri)] : halfWidth[i], foam[i], foamB };
 			//Near a fall the level without its drop: continuous across the fall line, the drop added back upstream of it
-			if (fallAt[c] >= 0) {
-				const Fall& fall = net.falls[static_cast<size_t>(fallAt[c])];
+			if (fallAt[i] >= 0) {
+				const Fall& fall = net.falls[static_cast<size_t>(fallAt[i])];
 				s.fallDrop = fall.drop;
 				s.fallPoint = (fall.position - origin) / cellSize;
 				s.fallDirection = fall.direction;
-				s.levelA -= startAbove[c] ? fall.drop : 0.0f;
-				s.levelB -= endAbove[c] ? fall.drop : 0.0f;
+				s.levelA -= startAbove[i] ? fall.drop : 0.0f;
+				s.levelB -= endAbove[i] ? fall.drop : 0.0f;
 			}
 			Rasterize(s, radius, cellSize, net);
 		}
@@ -533,21 +644,33 @@ namespace hydrology {
 		std::vector<char> wet(network.rivers.Size(), 0);
 		//Cells whose surface is the river in its channel with a waterfall near: quads touching them are cut to texels, so the fall is a step
 		std::vector<char> falling(network.rivers.Size(), 0);
-		for (size_t c = 0; c < level.size(); c++) {
-			const RiverTexel& r = network.rivers[c];
-			const LevelTexel& lt = network.levels[c];
-			float l = lt.lake;
-			if (r.distance < r.halfWidth + reach) {
-				const float river = RiverLevel(lt.river, lt.fallDrop, lt.fallAlong);
-				const bool channel = r.distance < r.halfWidth;
-				falling[c] = channel && lt.fallDrop > 0.0f && river >= l;
-				l = std::max(l, channel ? river : underGround(static_cast<int>(c), river));
+		gridops::ForEachRowChunk(height, [&](int begin, int end) {
+			for (int y = begin; y < end; y++) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
+				const size_t row = static_cast<size_t>(y) * width;
+				for (int x = 0; x < width; x++) {
+					const size_t c = row + x;
+					const RiverTexel& r = network.rivers[c];
+					const LevelTexel& lt = network.levels[c];
+					float l = lt.lake;
+					if (r.distance < r.halfWidth + reach) {
+						const float river = RiverLevel(lt.river, lt.fallDrop, lt.fallAlong);
+						const bool channel = r.distance < r.halfWidth;
+						falling[c] = channel && lt.fallDrop > 0.0f && river >= l;
+						l = std::max(l, channel ? river : underGround(static_cast<int>(c), river));
+					}
+					if (l > waterHeight) {
+						level[c] = l;
+						wet[c] = 1;
+					}
+					falling[c] = falling[c] && wet[c];
+				}
 			}
-			if (l > waterHeight) {
-				level[c] = l;
-				wet[c] = 1;
-			}
-			falling[c] = falling[c] && wet[c];
+		});
+		if (IsCancelled(cancel)) {
+			return {};
 		}
 		//The waterfall term of a cell (0 where it is not falling)
 		const auto fallTerm = [&](int c) {
@@ -557,6 +680,7 @@ namespace hydrology {
 		const int subdivisions = std::clamp(static_cast<int>(std::lround(network.cellSize)), 1, 16);
 
 		std::vector<WaterVertex> vertices;
+		std::vector<WaterVertex> grid;
 		for (int y = 0; y + 1 < height; y++) {
 			if (IsCancelled(cancel)) {
 				return {};
@@ -609,7 +733,7 @@ namespace hydrology {
 					along[k] = falling[corners[k]] ? network.levels[corners[k]].fallAlong : 0.0f;
 					term[k] = fallTerm(corners[k]);
 				}
-				std::vector<WaterVertex> grid(static_cast<size_t>(subdivisions + 1) * (subdivisions + 1));
+				grid.resize(static_cast<size_t>(subdivisions + 1) * (subdivisions + 1));
 				for (int j = 0; j <= subdivisions; j++) {
 					for (int i = 0; i <= subdivisions; i++) {
 						const float fx = static_cast<float>(i) / subdivisions, fy = static_cast<float>(j) / subdivisions;
@@ -661,10 +785,31 @@ namespace hydrology {
 			result.error = "The map is smaller than one river cell";
 			return result;
 		}
-		//Whole cells only, so every cell centre lies (cell - 1) / 2 texels from the corner of its block
-		HeightField sample = dem::Downsample(dem::Crop(metres, glm::ivec2(0), glm::ivec2(cellsX, cellsY) * cell), cell);
-		for (size_t i = 0; i < sample.Size(); i++) {
-			sample[i] /= mapMetresPerHeight;
+		//Fused crop, downsample and metre-to-height scaling in a single pass
+		HeightField sample(cellsX, cellsY);
+		const double invBlock = 1.0 / (static_cast<double>(cell) * cell);
+		gridops::ForEachRowChunk(cellsY, [&](int begin, int end) {
+			for (int y = begin; y < end; y++) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
+				const int y0 = y * cell;
+				for (int x = 0; x < cellsX; x++) {
+					const int x0 = x * cell;
+					double sum = 0.0;
+					for (int sy = 0; sy < cell; sy++) {
+						const float* row = metres.Data() + static_cast<size_t>(y0 + sy) * metres.GetWidth() + x0;
+						for (int sx = 0; sx < cell; sx++) {
+							sum += row[sx];
+						}
+					}
+					sample.At(x, y) = static_cast<float>(sum * invBlock) / mapMetresPerHeight;
+				}
+			}
+		});
+		if (IsCancelled(cancel)) {
+			result.error = "Cancelled";
+			return result;
 		}
 		const float waterHeight = seaMetres ? *seaMetres / mapMetresPerHeight
 			: *std::min_element(sample.Data(), sample.Data() + sample.Size()) - 1.0f;

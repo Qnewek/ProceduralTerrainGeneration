@@ -3,7 +3,9 @@
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <system_error>
 
 #include <nlohmann/json.hpp>
 
@@ -29,186 +31,300 @@ namespace meshfile {
 				out.push_back(static_cast<unsigned char>((value >> (8 * i)) & 0xFF));
 			}
 		}
-		void Pad4(std::vector<unsigned char>& out, unsigned char with)
+		void WriteU32(std::ofstream& out, uint32_t value)
 		{
-			while (out.size() % 4 != 0) {
-				out.push_back(with);
+			const unsigned char bytes[4] = {
+				static_cast<unsigned char>(value & 0xFF),
+				static_cast<unsigned char>((value >> 8) & 0xFF),
+				static_cast<unsigned char>((value >> 16) & 0xFF),
+				static_cast<unsigned char>((value >> 24) & 0xFF),
+			};
+			out.write(reinterpret_cast<const char*>(bytes), 4);
+		}
+
+		struct GlbPlan {
+			std::string json{};
+			struct Span {
+				const void* data = nullptr;
+				size_t bytes = 0;
+				size_t padBefore = 0;
+			};
+			std::vector<Span> spans{};
+			size_t binSize = 0;
+			size_t binPadEnd = 0;
+			size_t total = 0;
+		};
+
+		bool BuildGlbPlan(const std::vector<Node>& nodes, const std::vector<Material>& materials, const std::string& generator, GlbPlan& plan,
+			std::string* error)
+		{
+			static_assert(sizeof(glm::vec3) == 12 && sizeof(glm::vec2) == 8, "tightly packed vectors");
+			constexpr size_t maxGlbBytes = std::numeric_limits<uint32_t>::max();
+			Json j;
+			j["asset"] = { { "version", "2.0" }, { "generator", generator } };
+			Json jsonNodes = Json::array(), meshes = Json::array(), accessors = Json::array(), views = Json::array();
+			bool overflow = false;
+
+			//Records a buffer view and accessor over caller data without copying into an intermediate bin vector
+			auto addAccessor = [&](const void* data, size_t bytes, size_t count, int componentType, const char* type, int target) {
+				if (overflow || bytes > maxGlbBytes || plan.binSize > maxGlbBytes - 4 || bytes > maxGlbBytes - 4 - plan.binSize) {
+					overflow = true;
+					return -1;
+				}
+				const size_t pad = (4 - (plan.binSize % 4)) % 4;
+				const size_t offset = plan.binSize + pad;
+				plan.spans.push_back({ data, bytes, pad });
+				plan.binSize = offset + bytes;
+				views.push_back({ { "buffer", 0 }, { "byteOffset", offset }, { "byteLength", bytes }, { "target", target } });
+				accessors.push_back({ { "bufferView", views.size() - 1 }, { "componentType", componentType }, { "count", count }, { "type", type } });
+				return static_cast<int>(accessors.size() - 1);
+			};
+
+			for (const Node& node : nodes) {
+				Json primitives = Json::array();
+				for (const Primitive& p : node.primitives) {
+					const terrainmesh::Mesh* mesh = p.mesh;
+					if (!mesh || mesh->indices.empty() || mesh->positions.empty()) {
+						continue;
+					}
+					const size_t count = mesh->positions.size();
+					Json attributes;
+					const int position = addAccessor(mesh->positions.data(), count * sizeof(glm::vec3), count, FLOAT, "VEC3", ARRAY_BUFFER);
+					if (position < 0) {
+						break;
+					}
+					//POSITION needs its bounds
+					glm::vec3 low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
+					for (const glm::vec3& v : mesh->positions) {
+						low = glm::min(low, v);
+						high = glm::max(high, v);
+					}
+					accessors[position]["min"] = { low.x, low.y, low.z };
+					accessors[position]["max"] = { high.x, high.y, high.z };
+					attributes["POSITION"] = position;
+					if (mesh->normals.size() == count) {
+						attributes["NORMAL"] = addAccessor(mesh->normals.data(), count * sizeof(glm::vec3), count, FLOAT, "VEC3", ARRAY_BUFFER);
+					}
+					if (mesh->uvs.size() == count) {
+						attributes["TEXCOORD_0"] = addAccessor(mesh->uvs.data(), count * sizeof(glm::vec2), count, FLOAT, "VEC2", ARRAY_BUFFER);
+					}
+					const int indices = addAccessor(mesh->indices.data(), mesh->indices.size() * sizeof(uint32_t), mesh->indices.size(), UNSIGNED_INT,
+						"SCALAR", ELEMENT_ARRAY_BUFFER);
+					if (overflow) {
+						break;
+					}
+
+					Json primitive = { { "attributes", attributes }, { "indices", indices }, { "mode", TRIANGLES } };
+					if (p.material >= 0 && p.material < static_cast<int>(materials.size())) {
+						primitive["material"] = p.material;
+					}
+					primitives.push_back(primitive);
+				}
+				if (overflow) {
+					break;
+				}
+				if (primitives.empty()) {
+					continue;
+				}
+				meshes.push_back({ { "name", node.name }, { "primitives", primitives } });
+				jsonNodes.push_back({ { "name", node.name }, { "mesh", meshes.size() - 1 } });
 			}
+
+			//glTF arrays, when present, must not be empty
+			j["scene"] = 0;
+			if (jsonNodes.empty()) {
+				j["scenes"] = Json::array({ Json::object() });
+			}
+			else {
+				Json sceneNodes = Json::array();
+				for (size_t n = 0; n < jsonNodes.size(); n++) {
+					sceneNodes.push_back(n);
+				}
+				j["scenes"] = Json::array({ { { "nodes", sceneNodes } } });
+				j["nodes"] = jsonNodes;
+				j["meshes"] = meshes;
+			}
+
+			if (!materials.empty()) {
+				Json jsonMaterials = Json::array(), images = Json::array(), textures = Json::array();
+				//One image per path, one texture per image and sampler
+				auto texture = [&](const std::string& uri, int sampler) {
+					size_t image = 0;
+					while (image < images.size() && images[image]["uri"] != uri) {
+						image++;
+					}
+					if (image == images.size()) {
+						images.push_back({ { "uri", uri } });
+					}
+					for (size_t t = 0; t < textures.size(); t++) {
+						if (textures[t]["source"] == image && textures[t]["sampler"] == sampler) {
+							return t;
+						}
+					}
+					textures.push_back({ { "source", image }, { "sampler", sampler } });
+					return textures.size() - 1;
+				};
+				for (const Material& m : materials) {
+					const int sampler = m.repeat ? 1 : 0;
+					Json pbr = { { "baseColorFactor", { m.color.r, m.color.g, m.color.b, m.color.a } }, { "metallicFactor", m.ormTexture.empty() ? 0.0f : 1.0f },
+						{ "roughnessFactor", m.roughness } };
+					Json material = { { "name", m.name } };
+					if (!m.texture.empty()) {
+						pbr["baseColorTexture"] = { { "index", texture(m.texture, sampler) } };
+					}
+					if (!m.ormTexture.empty()) {
+						const size_t orm = texture(m.ormTexture, sampler);
+						pbr["metallicRoughnessTexture"] = { { "index", orm } };
+						material["occlusionTexture"] = { { "index", orm } };
+					}
+					if (!m.normalTexture.empty()) {
+						material["normalTexture"] = { { "index", texture(m.normalTexture, sampler) } };
+					}
+					material["pbrMetallicRoughness"] = pbr;
+					if (m.blend) {
+						material["alphaMode"] = "BLEND";
+					}
+					else if (m.mask) {
+						material["alphaMode"] = "MASK";
+						material["alphaCutoff"] = 0.5f;
+					}
+					if (m.doubleSided) {
+						material["doubleSided"] = true;
+					}
+					jsonMaterials.push_back(material);
+				}
+				j["materials"] = jsonMaterials;
+				if (!images.empty()) {
+					//Linear filtering with mipmaps; 0 = clamped at the edge (maps of the terrain), 1 = repeated (models)
+					j["samplers"] = Json::array({ { { "magFilter", 9729 }, { "minFilter", 9987 }, { "wrapS", 33071 }, { "wrapT", 33071 } },
+						{ { "magFilter", 9729 }, { "minFilter", 9987 }, { "wrapS", 10497 }, { "wrapT", 10497 } } });
+					j["images"] = images;
+					j["textures"] = textures;
+				}
+			}
+
+			plan.binPadEnd = (4 - (plan.binSize % 4)) % 4;
+			const size_t paddedBinSize = plan.binSize + plan.binPadEnd;
+			if (paddedBinSize > 0) {
+				j["accessors"] = accessors;
+				j["bufferViews"] = views;
+				j["buffers"] = Json::array({ { { "byteLength", paddedBinSize } } });
+			}
+
+			plan.json = j.dump();
+			while (plan.json.size() % 4 != 0) {
+				plan.json += ' ';
+			}
+			const size_t binChunkBytes = paddedBinSize == 0 ? 0 : 8 + paddedBinSize;
+			if (overflow || plan.json.size() > maxGlbBytes - 20 || paddedBinSize > maxGlbBytes
+				|| (paddedBinSize > 0 && (paddedBinSize > maxGlbBytes - 8 || binChunkBytes > maxGlbBytes - 20 - plan.json.size()))) {
+				if (error) {
+					*error = "GLB file exceeds the 4 GiB limit";
+				}
+				return false;
+			}
+			plan.total = 12 + 8 + plan.json.size() + binChunkBytes;
+			return true;
 		}
 	}
 
 	std::vector<unsigned char> EncodeGlb(const std::vector<Node>& nodes, const std::vector<Material>& materials, const std::string& generator,
 		std::string* error)
 	{
-		static_assert(sizeof(glm::vec3) == 12 && sizeof(glm::vec2) == 8, "tightly packed vectors");
-		constexpr size_t maxGlbBytes = std::numeric_limits<uint32_t>::max();
-		Json j;
-		j["asset"] = { { "version", "2.0" }, { "generator", generator } };
-		Json jsonNodes = Json::array(), meshes = Json::array(), accessors = Json::array(), views = Json::array();
-		std::vector<unsigned char> bin;
-		bool overflow = false;
-
-		//Adds a buffer view over data appended to the binary chunk (4-byte aligned) and an accessor over it
-		auto addAccessor = [&](const void* data, size_t bytes, size_t count, int componentType, const char* type, int target) {
-			if (overflow || bytes > maxGlbBytes || bin.size() > maxGlbBytes - 4 || bytes > maxGlbBytes - 4 - bin.size()) {
-				overflow = true;
-				return -1;
-			}
-			Pad4(bin, 0);
-			views.push_back({ { "buffer", 0 }, { "byteOffset", bin.size() }, { "byteLength", bytes }, { "target", target } });
-			Append(bin, data, bytes);
-			accessors.push_back({ { "bufferView", views.size() - 1 }, { "componentType", componentType }, { "count", count }, { "type", type } });
-			return static_cast<int>(accessors.size() - 1);
-		};
-
-		for (const Node& node : nodes) {
-			Json primitives = Json::array();
-			for (const Primitive& p : node.primitives) {
-				const terrainmesh::Mesh* mesh = p.mesh;
-				if (!mesh || mesh->indices.empty() || mesh->positions.empty()) {
-					continue;
-				}
-				const size_t count = mesh->positions.size();
-				Json attributes;
-				const int position = addAccessor(mesh->positions.data(), count * sizeof(glm::vec3), count, FLOAT, "VEC3", ARRAY_BUFFER);
-				//POSITION needs its bounds
-				glm::vec3 low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
-				for (const glm::vec3& v : mesh->positions) {
-					low = glm::min(low, v);
-					high = glm::max(high, v);
-				}
-				accessors[position]["min"] = { low.x, low.y, low.z };
-				accessors[position]["max"] = { high.x, high.y, high.z };
-				attributes["POSITION"] = position;
-				if (mesh->normals.size() == count) {
-					attributes["NORMAL"] = addAccessor(mesh->normals.data(), count * sizeof(glm::vec3), count, FLOAT, "VEC3", ARRAY_BUFFER);
-				}
-				if (mesh->uvs.size() == count) {
-					attributes["TEXCOORD_0"] = addAccessor(mesh->uvs.data(), count * sizeof(glm::vec2), count, FLOAT, "VEC2", ARRAY_BUFFER);
-				}
-				const int indices = addAccessor(mesh->indices.data(), mesh->indices.size() * sizeof(uint32_t), mesh->indices.size(), UNSIGNED_INT,
-					"SCALAR", ELEMENT_ARRAY_BUFFER);
-
-				Json primitive = { { "attributes", attributes }, { "indices", indices }, { "mode", TRIANGLES } };
-				if (p.material >= 0 && p.material < static_cast<int>(materials.size())) {
-					primitive["material"] = p.material;
-				}
-				primitives.push_back(primitive);
-			}
-			if (primitives.empty()) {
-				continue;
-			}
-			meshes.push_back({ { "name", node.name }, { "primitives", primitives } });
-			jsonNodes.push_back({ { "name", node.name }, { "mesh", meshes.size() - 1 } });
-		}
-
-		//glTF arrays, when present, must not be empty
-		j["scene"] = 0;
-		if (jsonNodes.empty()) {
-			j["scenes"] = Json::array({ Json::object() });
-		}
-		else {
-			Json sceneNodes = Json::array();
-			for (size_t n = 0; n < jsonNodes.size(); n++) {
-				sceneNodes.push_back(n);
-			}
-			j["scenes"] = Json::array({ { { "nodes", sceneNodes } } });
-			j["nodes"] = jsonNodes;
-			j["meshes"] = meshes;
-		}
-
-		if (!materials.empty()) {
-			Json jsonMaterials = Json::array(), images = Json::array(), textures = Json::array();
-			//One image per path, one texture per image and sampler
-			auto texture = [&](const std::string& uri, int sampler) {
-				size_t image = 0;
-				while (image < images.size() && images[image]["uri"] != uri) {
-					image++;
-				}
-				if (image == images.size()) {
-					images.push_back({ { "uri", uri } });
-				}
-				for (size_t t = 0; t < textures.size(); t++) {
-					if (textures[t]["source"] == image && textures[t]["sampler"] == sampler) {
-						return t;
-					}
-				}
-				textures.push_back({ { "source", image }, { "sampler", sampler } });
-				return textures.size() - 1;
-			};
-			for (const Material& m : materials) {
-				const int sampler = m.repeat ? 1 : 0;
-				Json pbr = { { "baseColorFactor", { m.color.r, m.color.g, m.color.b, m.color.a } }, { "metallicFactor", m.ormTexture.empty() ? 0.0f : 1.0f },
-					{ "roughnessFactor", m.roughness } };
-				Json material = { { "name", m.name } };
-				if (!m.texture.empty()) {
-					pbr["baseColorTexture"] = { { "index", texture(m.texture, sampler) } };
-				}
-				if (!m.ormTexture.empty()) {
-					const size_t orm = texture(m.ormTexture, sampler);
-					pbr["metallicRoughnessTexture"] = { { "index", orm } };
-					material["occlusionTexture"] = { { "index", orm } };
-				}
-				if (!m.normalTexture.empty()) {
-					material["normalTexture"] = { { "index", texture(m.normalTexture, sampler) } };
-				}
-				material["pbrMetallicRoughness"] = pbr;
-				if (m.blend) {
-					material["alphaMode"] = "BLEND";
-				}
-				else if (m.mask) {
-					material["alphaMode"] = "MASK";
-					material["alphaCutoff"] = 0.5f;
-				}
-				if (m.doubleSided) {
-					material["doubleSided"] = true;
-				}
-				jsonMaterials.push_back(material);
-			}
-			j["materials"] = jsonMaterials;
-			if (!images.empty()) {
-				//Linear filtering with mipmaps; 0 = clamped at the edge (maps of the terrain), 1 = repeated (models)
-				j["samplers"] = Json::array({ { { "magFilter", 9729 }, { "minFilter", 9987 }, { "wrapS", 33071 }, { "wrapT", 33071 } },
-					{ { "magFilter", 9729 }, { "minFilter", 9987 }, { "wrapS", 10497 }, { "wrapT", 10497 } } });
-				j["images"] = images;
-				j["textures"] = textures;
-			}
-		}
-
-		Pad4(bin, 0);
-		if (!bin.empty()) {
-			j["accessors"] = accessors;
-			j["bufferViews"] = views;
-			j["buffers"] = Json::array({ { { "byteLength", bin.size() } } });
-		}
-
-		std::string text = j.dump();
-		while (text.size() % 4 != 0) {
-			text += ' ';
-		}
-		const size_t binChunkBytes = bin.empty() ? 0 : 8 + bin.size();
-		if (overflow || text.size() > maxGlbBytes - 20 || bin.size() > maxGlbBytes
-			|| (!bin.empty() && (bin.size() > maxGlbBytes - 8 || binChunkBytes > maxGlbBytes - 20 - text.size()))) {
-			if (error) {
-				*error = "GLB file exceeds the 4 GiB limit";
-			}
+		GlbPlan plan;
+		if (!BuildGlbPlan(nodes, materials, generator, plan, error)) {
 			return {};
 		}
 		std::vector<unsigned char> out;
-		const size_t total = 12 + 8 + text.size() + binChunkBytes;
-		out.reserve(total);
+		out.reserve(plan.total);
 		PutU32(out, 0x46546C67u);	//"glTF"
 		PutU32(out, 2);
-		PutU32(out, static_cast<uint32_t>(total));
-		PutU32(out, static_cast<uint32_t>(text.size()));
+		PutU32(out, static_cast<uint32_t>(plan.total));
+		PutU32(out, static_cast<uint32_t>(plan.json.size()));
 		PutU32(out, 0x4E4F534Au);	//"JSON"
-		Append(out, text.data(), text.size());
-		if (!bin.empty()) {
-			PutU32(out, static_cast<uint32_t>(bin.size()));
+		Append(out, plan.json.data(), plan.json.size());
+		const size_t paddedBinSize = plan.binSize + plan.binPadEnd;
+		if (paddedBinSize > 0) {
+			PutU32(out, static_cast<uint32_t>(paddedBinSize));
 			PutU32(out, 0x004E4942u);	//"BIN\0"
-			Append(out, bin.data(), bin.size());
+			const unsigned char zeros[4] = {};
+			for (const GlbPlan::Span& span : plan.spans) {
+				if (span.padBefore > 0) {
+					Append(out, zeros, span.padBefore);
+				}
+				if (span.bytes > 0) {
+					Append(out, span.data, span.bytes);
+				}
+			}
+			if (plan.binPadEnd > 0) {
+				Append(out, zeros, plan.binPadEnd);
+			}
 		}
 		return out;
+	}
+
+	bool WriteGlb(const std::filesystem::path& path, const std::vector<Node>& nodes, const std::vector<Material>& materials,
+		const std::string& generator, std::string& error)
+	{
+		GlbPlan plan;
+		if (!BuildGlbPlan(nodes, materials, generator, plan, &error)) {
+			return false;
+		}
+		std::error_code ec;
+		if (!path.parent_path().empty()) {
+			std::filesystem::create_directories(path.parent_path(), ec);
+			if (ec) {
+				error = "Cannot create parent folder: " + ec.message();
+				return false;
+			}
+		}
+		std::filesystem::path part = path;
+		part += ".part";
+		{
+			std::ofstream out(part, std::ios::binary | std::ios::trunc);
+			if (!out) {
+				error = "Cannot open file for writing";
+				return false;
+			}
+			WriteU32(out, 0x46546C67u);	//"glTF"
+			WriteU32(out, 2);
+			WriteU32(out, static_cast<uint32_t>(plan.total));
+			WriteU32(out, static_cast<uint32_t>(plan.json.size()));
+			WriteU32(out, 0x4E4F534Au);	//"JSON"
+			out.write(plan.json.data(), static_cast<std::streamsize>(plan.json.size()));
+			const size_t paddedBinSize = plan.binSize + plan.binPadEnd;
+			if (paddedBinSize > 0) {
+				WriteU32(out, static_cast<uint32_t>(paddedBinSize));
+				WriteU32(out, 0x004E4942u);	//"BIN\0"
+				const char zeros[4] = {};
+				for (const GlbPlan::Span& span : plan.spans) {
+					if (span.padBefore > 0) {
+						out.write(zeros, static_cast<std::streamsize>(span.padBefore));
+					}
+					if (span.bytes > 0) {
+						out.write(static_cast<const char*>(span.data), static_cast<std::streamsize>(span.bytes));
+					}
+				}
+				if (plan.binPadEnd > 0) {
+					out.write(zeros, static_cast<std::streamsize>(plan.binPadEnd));
+				}
+			}
+			out.flush();
+			if (!out) {
+				error = "Failed to write file";
+				out.close();
+				std::filesystem::remove(part, ec);
+				return false;
+			}
+		}
+		std::filesystem::rename(part, path, ec);
+		if (ec) {
+			error = "Cannot replace target file: " + ec.message();
+			std::error_code removeErr;
+			std::filesystem::remove(part, removeErr);
+			return false;
+		}
+		return true;
 	}
 
 	namespace {

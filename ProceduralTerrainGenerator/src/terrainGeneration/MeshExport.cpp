@@ -16,14 +16,7 @@ namespace meshexport {
 			const std::vector<meshfile::Material>& materials, std::string& error)
 		{
 			if (format == Format::GLB) {
-				const std::vector<unsigned char> glb = meshfile::EncodeGlb(nodes, materials, generator, &error);
-				if (glb.empty()) {
-					if (error.empty()) {
-						error = "Failed to encode GLB";
-					}
-					return false;
-				}
-				return WriteFileAtomic(path, glb.data(), glb.size(), error);
+				return meshfile::WriteGlb(path, nodes, materials, generator, error);
 			}
 			const std::string obj = meshfile::EncodeObj(nodes, generator);
 			return WriteFileAtomic(path, obj.data(), obj.size(), error);
@@ -37,7 +30,7 @@ namespace meshexport {
 		const auto start = std::chrono::steady_clock::now();
 		Result result;
 		const int width = map.GetWidth(), height = map.GetHeight();
-		const terrainmesh::Mesh grid = terrainmesh::BuildGrid(map, settings.metresPerUnit, settings.metresPerTexel);
+		terrainmesh::Mesh grid = terrainmesh::BuildGrid(map, settings.metresPerUnit, settings.metresPerTexel);
 		if (grid.positions.empty()) {
 			result.error = "The map is smaller than 2 x 2 texels";
 			return result;
@@ -52,7 +45,7 @@ namespace meshexport {
 			terrainMaterials[0].texture = settings.terrainTexture;
 		}
 
-		std::vector<uint32_t> indices = grid.indices;
+		std::vector<uint32_t> indices = std::move(grid.indices);
 		for (int lod = 0; lod < std::max(settings.lodLevels, 1); lod++) {
 			exportpack::MeshLevel level;
 			level.lod = lod;

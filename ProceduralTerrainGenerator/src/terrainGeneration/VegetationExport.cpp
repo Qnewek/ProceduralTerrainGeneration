@@ -80,38 +80,50 @@ namespace vegexport {
 				const glm::ivec2 last(static_cast<int>(std::floor(static_cast<float>(chunkTexel.x + chunk - origin.x) / pixel)) + 1,
 					static_cast<int>(std::floor(static_cast<float>(chunkTexel.y + chunk - origin.y) / pixel)) + 1);
 				const int size = std::max(last.x - first.x, last.y - first.y) + 1;
-				chunkHeight.resize(static_cast<size_t>(size) * size);
-				chunkSurface.resize(chunkHeight.size());
-				chunkIds.resize(chunkHeight.size());
-				for (int y = 0; y < size; y++) {
-					const int my = std::clamp(first.y + y, 0, mapHeight - 1);
-					for (int x = 0; x < size; x++) {
-						const int mx = std::clamp(first.x + x, 0, width - 1);
-						const size_t from = static_cast<size_t>(my) * width + mx;
-						const size_t to = static_cast<size_t>(y) * size + x;
-						chunkHeight[to] = height[from];
-						chunkIds[to] = ids[from];
-						if (slopeFromHeights) {
-							//Height units per metre; times metresPerUnit (heightScale below) = metres per metre
-							const int x0 = std::max(mx - 1, 0), x1 = std::min(mx + 1, width - 1);
-							const int y0 = std::max(my - 1, 0), y1 = std::min(my + 1, mapHeight - 1);
-							const float gx = (height.At(x1, my) - height.At(x0, my)) / (static_cast<float>(x1 - x0) * pixel);
-							const float gy = (height.At(mx, y1) - height.At(mx, y0)) / (static_cast<float>(y1 - y0) * pixel);
-							chunkSurface[to] = glm::vec4(gx, gy, 0.0f, 0.0f);
-						}
-						else {
-							chunkSurface[to] = surface[from];
-						}
-					}
-				}
 				vegetation::ChunkMaps maps;
 				maps.size = size;
 				//In metres from map texel (0, 0) (gridOrigin below): floats keep centimetres however far the map lies
 				maps.firstTexel = glm::vec2(first) * pixel;
 				maps.step = pixel;
-				maps.height = chunkHeight.data();
-				maps.surface = chunkSurface.data();
-				maps.ids = chunkIds.data();
+				const bool interiorNoSlope = !slopeFromHeights && first.x >= 0 && first.y >= 0 && first.x + size <= width && first.y + size <= mapHeight;
+				const bool interiorFromHeights = slopeFromHeights && first.x >= 1 && first.y >= 1 && first.x + size <= width - 1 && first.y + size <= mapHeight - 1;
+				if (interiorNoSlope || interiorFromHeights) {
+					const size_t base = static_cast<size_t>(first.y) * width + first.x;
+					maps.height = height.Data() + base;
+					maps.surface = interiorNoSlope ? surface.data() + base : nullptr;
+					maps.ids = ids.Data() + base;
+					maps.rowStride = width;
+					maps.slopeFromHeight = interiorFromHeights;
+				}
+				else {
+					chunkHeight.resize(static_cast<size_t>(size) * size);
+					chunkSurface.resize(chunkHeight.size());
+					chunkIds.resize(chunkHeight.size());
+					for (int y = 0; y < size; y++) {
+						const int my = std::clamp(first.y + y, 0, mapHeight - 1);
+						for (int x = 0; x < size; x++) {
+							const int mx = std::clamp(first.x + x, 0, width - 1);
+							const size_t from = static_cast<size_t>(my) * width + mx;
+							const size_t to = static_cast<size_t>(y) * size + x;
+							chunkHeight[to] = height[from];
+							chunkIds[to] = ids[from];
+							if (slopeFromHeights) {
+								//Height units per metre; times metresPerUnit (heightScale below) = metres per metre
+								const int x0 = std::max(mx - 1, 0), x1 = std::min(mx + 1, width - 1);
+								const int y0 = std::max(my - 1, 0), y1 = std::min(my + 1, mapHeight - 1);
+								const float gx = (height.At(x1, my) - height.At(x0, my)) / (static_cast<float>(x1 - x0) * pixel);
+								const float gy = (height.At(mx, y1) - height.At(mx, y0)) / (static_cast<float>(y1 - y0) * pixel);
+								chunkSurface[to] = glm::vec4(gx, gy, 0.0f, 0.0f);
+							}
+							else {
+								chunkSurface[to] = surface[from];
+							}
+						}
+					}
+					maps.height = chunkHeight.data();
+					maps.surface = chunkSurface.data();
+					maps.ids = chunkIds.data();
+				}
 
 				vegetation::PlacementSettings settings = input.settings;
 				settings.chunkTexel = chunkTexel;
@@ -321,6 +333,13 @@ namespace vegexport {
 			const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, decimals);
 			out.append(buffer, result.ptr);
 		}
+
+		void PutInt(std::string& out, int value)
+		{
+			char buffer[16];
+			const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+			out.append(buffer, result.ptr);
+		}
 	}
 
 	ModelFile WriteModel(const Model& model, const std::filesystem::path& folder)
@@ -484,7 +503,7 @@ namespace vegexport {
 		const std::string empty = "\"instances\": []";
 		const size_t at = text.rfind(empty);
 		std::string rows = "\"instances\": [";
-		rows.reserve(placed.size() * 48 + 32);
+		rows.reserve(placed.size() * 52 + 32);
 		for (size_t i = 0; i < placed.size(); i++) {
 			const Placed& p = placed[i];
 			rows += i == 0 ? "\n    [" : ",\n    [";
@@ -497,7 +516,11 @@ namespace vegexport {
 			PutFixed(rows, p.yaw, 4);
 			rows += ", ";
 			PutFixed(rows, p.scale, 3);
-			rows += ", " + std::to_string(p.model) + ", " + std::to_string(p.variant) + "]";
+			rows += ", ";
+			PutInt(rows, p.model);
+			rows += ", ";
+			PutInt(rows, p.variant);
+			rows += ']';
 		}
 		rows += placed.empty() ? "]" : "\n  ]";
 		text.replace(at, empty.size(), rows);

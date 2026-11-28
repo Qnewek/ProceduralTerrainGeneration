@@ -842,3 +842,66 @@ TEST_CASE("ASC rejects non-finite or overflowing header values and parses leadin
 	CHECK(map.At(1, 0) == doctest::Approx(-2.5f));
 	CHECK(map.At(0, 1) == doctest::Approx(3.75f));
 }
+
+TEST_CASE("16-bit greyscale PNG decodes via LCT_GREY with exact samples")
+{
+	const std::filesystem::path path = TiffFolder() / "grey16_exact.png";
+	//Big-endian 16-bit samples: 0x0000, 0x1234, 0x8001, 0xFFFF
+	const std::vector<unsigned char> pixels = { 0x00, 0x00, 0x12, 0x34, 0x80, 0x01, 0xFF, 0xFF };
+	std::vector<unsigned char> png;
+	REQUIRE(lodepng::encode(png, pixels, 2, 2, LCT_GREY, 16) == 0);
+	WriteBytes(path, png);
+
+	HeightField map;
+	heightmap::ImportInfo info;
+	std::string error;
+	REQUIRE_MESSAGE(heightmap::Import(path, heightmap::ValueRange{ 0.0f, 65535.0f }, map, info, error), error);
+	CHECK(info.bitsPerSample == 16);
+	CHECK_FALSE(info.convertedFromColor);
+	CHECK(map.At(0, 0) == 0.0f);
+	CHECK(map.At(1, 0) == 4660.0f);
+	CHECK(map.At(0, 1) == 32769.0f);
+	CHECK(map.At(1, 1) == 65535.0f);
+}
+
+TEST_CASE("Cropped tiled GeoTIFF reads intersecting tiles only and shifts georeference")
+{
+	TiffSpec spec;
+	spec.width = 40;
+	spec.height = 36;
+	spec.tile = 16;
+	spec.sampleFormat = SAMPLEFORMAT_IEEEFP;
+	spec.bits = 32;
+	spec.compression = COMPRESSION_ADOBE_DEFLATE;
+	spec.geo.pixel = 10.0;
+	spec.geo.epsg = 32634;
+	spec.geo.leftX = 5000.0;
+	spec.geo.topY = 6000.0;
+	spec.geo.noData = "-9999";
+	std::vector<double> values(static_cast<size_t>(spec.width) * spec.height);
+	for (int y = 0; y < spec.height; y++) {
+		for (int x = 0; x < spec.width; x++) {
+			values[static_cast<size_t>(y) * spec.width + x] = 100.0 + x * 2.0 + y * 0.5;
+		}
+	}
+	//NoData both outside and inside the crop window [12, 10] .. [35, 31]
+	values[0] = -9999.0;
+	values[static_cast<size_t>(18) * spec.width + 20] = -9999.0;
+	const std::filesystem::path path = TiffFolder() / "tiled_crop.tif";
+	WriteTiff(path, spec, values);
+
+	heightmap::ImportOptions options;
+	options.crop = heightmap::PixelRect{ 12, 10, 24, 22 };
+	HeightField map;
+	heightmap::ImportInfo info;
+	std::string error;
+	REQUIRE_MESSAGE(heightmap::Import(path, options, map, info, error), error);
+	REQUIRE(map.GetWidth() == 24);
+	REQUIRE(map.GetHeight() == 22);
+	CHECK(info.noDataFilled == 1);
+	CheckGeo(info.georeference, 32634, { 5120.0, 5900.0 }, { 10.0, -10.0 });
+	//At (8, 8) inside crop == (20, 18) in source, filled from 4 finite neighbours averaging 100 + 20*2 + 18*0.5 = 149.0
+	CHECK(map.At(8, 8) == doctest::Approx(149.0f));
+	CHECK(map.At(0, 0) == doctest::Approx(static_cast<float>(100.0 + 12 * 2.0 + 10 * 0.5)));
+	CHECK(map.At(23, 21) == doctest::Approx(static_cast<float>(100.0 + 35 * 2.0 + 31 * 0.5)));
+}

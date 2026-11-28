@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
+#include <unordered_map>
 
 namespace placedplants {
 	namespace {
@@ -73,6 +75,28 @@ namespace placedplants {
 		}
 		const float spacing2 = brush.spacing * brush.spacing;
 		const size_t before = layer.plants.size();
+		const bool useGrid = brush.spacing > 0.0f && before + static_cast<size_t>(brush.count) > 256;
+		std::unordered_map<uint64_t, int> cellHead;
+		std::vector<int> nextPlant;
+		const float invCell = brush.spacing > 0.0f ? 1.0f / brush.spacing : 0.0f;
+		auto cellKey = [](int32_t cx, int32_t cy) -> uint64_t {
+			return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) | static_cast<uint32_t>(cy);
+		};
+		auto cellOf = [invCell](glm::vec2 p) {
+			return glm::ivec2(static_cast<int32_t>(std::floor(p.x * invCell)), static_cast<int32_t>(std::floor(p.y * invCell)));
+		};
+		if (useGrid) {
+			cellHead.reserve(before + static_cast<size_t>(brush.count));
+			nextPlant.reserve(before + static_cast<size_t>(brush.count));
+			for (size_t k = 0; k < before; k++) {
+				const glm::ivec2 c = cellOf(layer.plants[k].position);
+				const uint64_t key = cellKey(c.x, c.y);
+				auto it = cellHead.find(key);
+				nextPlant.push_back(it != cellHead.end() ? it->second : -1);
+				cellHead[key] = static_cast<int>(k);
+			}
+		}
+
 		for (int i = 0; i < brush.count; i++) {
 			Random random{ (static_cast<uint64_t>(brush.seed) << 32) | static_cast<uint32_t>(i) };
 			glm::vec2 position = brush.centre;
@@ -85,11 +109,38 @@ namespace placedplants {
 			if (position.x < 0.0f || position.y < 0.0f || position.x > extent.x || position.y > extent.y) {
 				continue;
 			}
-			if (brush.spacing > 0.0f && std::any_of(layer.plants.begin(), layer.plants.end(), [&](const Plant& p) {
-				const glm::vec2 d = p.position - position;
-				return glm::dot(d, d) < spacing2;
-			})) {
-				continue;
+			if (brush.spacing > 0.0f) {
+				if (useGrid) {
+					const glm::ivec2 c = cellOf(position);
+					bool tooClose = false;
+					for (int dy = -1; dy <= 1 && !tooClose; dy++) {
+						for (int dx = -1; dx <= 1; dx++) {
+							const auto it = cellHead.find(cellKey(c.x + dx, c.y + dy));
+							if (it == cellHead.end()) {
+								continue;
+							}
+							for (int idx = it->second; idx >= 0; idx = nextPlant[static_cast<size_t>(idx)]) {
+								const glm::vec2 d = layer.plants[static_cast<size_t>(idx)].position - position;
+								if (glm::dot(d, d) < spacing2) {
+									tooClose = true;
+									break;
+								}
+							}
+							if (tooClose) {
+								break;
+							}
+						}
+					}
+					if (tooClose) {
+						continue;
+					}
+				}
+				else if (std::any_of(layer.plants.begin(), layer.plants.end(), [&](const Plant& p) {
+					const glm::vec2 d = p.position - position;
+					return glm::dot(d, d) < spacing2;
+				})) {
+					continue;
+				}
 			}
 			const size_t choice = std::min(static_cast<size_t>(random.Next() * static_cast<float>(slots.size())), slots.size() - 1);
 			const int variants = std::max(1, choice < brush.variants.size() ? brush.variants[choice] : 1);
@@ -99,6 +150,14 @@ namespace placedplants {
 			plant.variant = static_cast<uint8_t>(std::min(static_cast<int>(random.Next() * static_cast<float>(variants)), std::min(variants, 256) - 1));
 			plant.yaw = 2.0f * std::numbers::pi_v<float> * random.Next();
 			plant.scale = brush.scaleMin + (brush.scaleMax - brush.scaleMin) * random.Next();
+			if (useGrid) {
+				const int newIdx = static_cast<int>(layer.plants.size());
+				const glm::ivec2 c = cellOf(position);
+				const uint64_t key = cellKey(c.x, c.y);
+				auto it = cellHead.find(key);
+				nextPlant.push_back(it != cellHead.end() ? it->second : -1);
+				cellHead[key] = newIdx;
+			}
 			layer.plants.push_back(plant);
 		}
 		return layer.plants.size() - before;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 
@@ -134,29 +135,19 @@ namespace terrainmesh {
 
 	std::vector<Tile> SplitTiles(const Mesh& mesh, const std::vector<uint32_t>& indices, float tileMetres)
 	{
-		//Triangles of every square, in the order of the squares (z, then x)
-		std::map<std::pair<int, int>, std::vector<uint32_t>> squares;
-		for (size_t t = 0; t + 2 < indices.size(); t += 3) {
-			std::pair<int, int> key{ 0, 0 };
-			if (tileMetres > 0.0f) {
-				const glm::vec3 centre = (mesh.positions[indices[t]] + mesh.positions[indices[t + 1]] + mesh.positions[indices[t + 2]]) / 3.0f;
-				key = { static_cast<int>(std::floor(centre.z / tileMetres)), static_cast<int>(std::floor(centre.x / tileMetres)) };
-			}
-			std::vector<uint32_t>& triangles = squares[key];
-			triangles.insert(triangles.end(), { indices[t], indices[t + 1], indices[t + 2] });
+		if (indices.empty()) {
+			return {};
 		}
 
-		std::vector<Tile> tiles;
-		tiles.reserve(squares.size());
 		//local[v] is valid for the tile being built when owner[v] equals its number
 		std::vector<uint32_t> owner(mesh.positions.size(), UINT32_MAX);
 		std::vector<uint32_t> local(mesh.positions.size(), 0);
 		const bool hasNormals = mesh.normals.size() == mesh.positions.size();
 		const bool hasUvs = mesh.uvs.size() == mesh.positions.size();
-		for (auto& [key, triangles] : squares) {
+		auto appendTile = [&](std::vector<Tile>& tiles, int tx, int tz, const std::vector<uint32_t>& triangles) {
 			Tile tile;
-			tile.z = key.first;
-			tile.x = key.second;
+			tile.x = tx;
+			tile.z = tz;
 			const uint32_t number = static_cast<uint32_t>(tiles.size());
 			tile.mesh.indices.reserve(triangles.size());
 			for (uint32_t v : triangles) {
@@ -174,6 +165,70 @@ namespace terrainmesh {
 				tile.mesh.indices.push_back(local[v]);
 			}
 			tiles.push_back(std::move(tile));
+		};
+
+		if (tileMetres <= 0.0f) {
+			std::vector<Tile> tiles;
+			tiles.reserve(1);
+			appendTile(tiles, 0, 0, indices);
+			return tiles;
+		}
+
+		float minX = std::numeric_limits<float>::infinity(), maxX = -std::numeric_limits<float>::infinity();
+		float minZ = std::numeric_limits<float>::infinity(), maxZ = -std::numeric_limits<float>::infinity();
+		for (const glm::vec3& p : mesh.positions) {
+			minX = std::min(minX, p.x);
+			maxX = std::max(maxX, p.x);
+			minZ = std::min(minZ, p.z);
+			maxZ = std::max(maxZ, p.z);
+		}
+		if (std::isfinite(minX) && std::isfinite(maxX) && std::isfinite(minZ) && std::isfinite(maxZ)) {
+			const int minTx = static_cast<int>(std::floor(minX / tileMetres)) - 1;
+			const int maxTx = static_cast<int>(std::floor(maxX / tileMetres)) + 1;
+			const int minTz = static_cast<int>(std::floor(minZ / tileMetres)) - 1;
+			const int maxTz = static_cast<int>(std::floor(maxZ / tileMetres)) + 1;
+			const int64_t nx = static_cast<int64_t>(maxTx) - minTx + 1;
+			const int64_t nz = static_cast<int64_t>(maxTz) - minTz + 1;
+			if (nx > 0 && nz > 0 && nx * nz <= 1'000'000) {
+				std::vector<std::vector<uint32_t>> buckets(static_cast<size_t>(nx * nz));
+				for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+					const uint32_t i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+					const glm::vec3 centre = (mesh.positions[i0] + mesh.positions[i1] + mesh.positions[i2]) / 3.0f;
+					const int tz = static_cast<int>(std::floor(centre.z / tileMetres));
+					const int tx = static_cast<int>(std::floor(centre.x / tileMetres));
+					const size_t bucketIdx = static_cast<size_t>(static_cast<int64_t>(tz - minTz) * nx + (tx - minTx));
+					std::vector<uint32_t>& triangles = buckets[bucketIdx];
+					triangles.push_back(i0);
+					triangles.push_back(i1);
+					triangles.push_back(i2);
+				}
+				std::vector<Tile> tiles;
+				tiles.reserve(buckets.size());
+				for (int64_t bz = 0; bz < nz; bz++) {
+					for (int64_t bx = 0; bx < nx; bx++) {
+						const auto& triangles = buckets[static_cast<size_t>(bz * nx + bx)];
+						if (!triangles.empty()) {
+							appendTile(tiles, static_cast<int>(minTx + bx), static_cast<int>(minTz + bz), triangles);
+						}
+					}
+				}
+				return tiles;
+			}
+		}
+
+		//Fallback for extreme coordinate/tile ratios: triangles of every square in (z, x) order
+		std::map<std::pair<int, int>, std::vector<uint32_t>> squares;
+		for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+			const glm::vec3 centre = (mesh.positions[indices[t]] + mesh.positions[indices[t + 1]] + mesh.positions[indices[t + 2]]) / 3.0f;
+			const std::pair<int, int> key{ static_cast<int>(std::floor(centre.z / tileMetres)), static_cast<int>(std::floor(centre.x / tileMetres)) };
+			std::vector<uint32_t>& triangles = squares[key];
+			triangles.insert(triangles.end(), { indices[t], indices[t + 1], indices[t + 2] });
+		}
+
+		std::vector<Tile> tiles;
+		tiles.reserve(squares.size());
+		for (const auto& [key, triangles] : squares) {
+			appendTile(tiles, key.second, key.first, triangles);
 		}
 		return tiles;
 	}

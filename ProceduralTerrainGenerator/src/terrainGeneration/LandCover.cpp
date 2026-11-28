@@ -388,36 +388,52 @@ namespace landcover {
 			if (IsCancelled(cancel)) {
 				return;
 			}
+			auto sampleAt = [&](const glm::dvec2& p, uint8_t& outCode, int& outSource) {
+				const int i = std::min(static_cast<int>(p.x) / nodeSpacing, nodeColumns - 2);
+				const int j = std::min(static_cast<int>(p.y) / nodeSpacing, nodeRows - 2);
+				const glm::dvec2 t = (p - nodePixel(i, j)) / static_cast<double>(nodeSpacing);
+				outCode = 0;
+				outSource = -1;
+				for (int f : used) {
+					const Source& s = sources[f];
+					const glm::dvec2* n = s.nodes.data() + static_cast<size_t>(j) * nodeColumns + i;
+					const glm::dvec2 filePixel = glm::mix(glm::mix(n[0], n[1], t.x), glm::mix(n[nodeColumns], n[nodeColumns + 1], t.x), t.y);
+					if (filePixel.x < 0.0 || filePixel.y < 0.0 || filePixel.x >= s.width || filePixel.y >= s.height) {
+						continue;
+					}
+					const int rx = (static_cast<int>(filePixel.x) - s.x0) / s.stride, ry = (static_cast<int>(filePixel.y) - s.y0) / s.stride;
+					if (rx < 0 || ry < 0 || rx >= s.rasterWidth || ry >= s.rasterHeight) {
+						continue;
+					}
+					outCode = s.raster[static_cast<size_t>(ry) * s.rasterWidth + rx];
+					if (outCode != 0) {
+						outSource = f;
+						return;
+					}
+				}
+			};
 			uint8_t codes[maxSamples * maxSamples];
 			int from[maxSamples * maxSamples];
 			uint32_t* given = rowFiles.data() + static_cast<size_t>(y) * std::max<size_t>(files.size(), 1);
+			if (k == 1) {
+				for (int x = 0; x < result.width; x++) {
+					uint8_t code = 0;
+					int source = -1;
+					sampleAt(glm::dvec2(x + 0.5, y + 0.5), code, source);
+					result.classes[static_cast<size_t>(y) * result.width + x] = code;
+					if (code != 0) {
+						given[source]++;
+					}
+				}
+				return;
+			}
 			for (int x = 0; x < result.width; x++) {
 				int count = 0;
 				for (int sj = 0; sj < k; sj++) {
 					for (int si = 0; si < k; si++) {
-						const glm::dvec2 p(x + (si + 0.5) / k, y + (sj + 0.5) / k);
-						const int i = std::min(static_cast<int>(p.x) / nodeSpacing, nodeColumns - 2);
-						const int j = std::min(static_cast<int>(p.y) / nodeSpacing, nodeRows - 2);
-						const glm::dvec2 t = (p - nodePixel(i, j)) / static_cast<double>(nodeSpacing);
 						uint8_t code = 0;
 						int source = -1;
-						for (int f : used) {
-							const Source& s = sources[f];
-							const glm::dvec2* n = s.nodes.data() + static_cast<size_t>(j) * nodeColumns + i;
-							const glm::dvec2 filePixel = glm::mix(glm::mix(n[0], n[1], t.x), glm::mix(n[nodeColumns], n[nodeColumns + 1], t.x), t.y);
-							if (filePixel.x < 0.0 || filePixel.y < 0.0 || filePixel.x >= s.width || filePixel.y >= s.height) {
-								continue;
-							}
-							const int rx = (static_cast<int>(filePixel.x) - s.x0) / s.stride, ry = (static_cast<int>(filePixel.y) - s.y0) / s.stride;
-							if (rx < 0 || ry < 0 || rx >= s.rasterWidth || ry >= s.rasterHeight) {
-								continue;
-							}
-							code = s.raster[static_cast<size_t>(ry) * s.rasterWidth + rx];
-							if (code != 0) {
-								source = f;
-								break;
-							}
-						}
+						sampleAt(glm::dvec2(x + (si + 0.5) / k, y + (sj + 0.5) / k), code, source);
 						codes[count] = code;
 						from[count] = source;
 						count++;

@@ -109,6 +109,32 @@ TEST_CASE("Normalize makes every texel sum to 255 and keeps the proportions")
 		}
 		CHECK(wrong == 0);
 	}
+	SUBCASE("Multi-row parallel Normalize sums to 255 and breaks ties lowest material first")
+	{
+		const std::vector<uint8_t> bytes = GpuLayers(128, 64, 4);
+		splatmap::Shares parallel = splatmap::FromLayers(bytes.data(), 128, 64, 4, 16);
+		splatmap::Normalize(parallel);
+		int bad = 0;
+		for (int y = 0; y < 64; y++) {
+			for (int x = 0; x < 128; x++) {
+				int sum = 0;
+				for (int m = 0; m < 16; m++) {
+					sum += parallel.At(x, y, m);
+				}
+				bad += sum != 255;
+			}
+		}
+		CHECK(bad == 0);
+
+		//Tied remainders: 1 unit missing goes to material 0 before material 1
+		splatmap::Shares tie = OneTexel({ 1, 1, 1 });
+		splatmap::Normalize(tie);
+		CHECK(tie.data == std::vector<uint8_t>{ 85, 85, 85 });
+
+		splatmap::Shares tiedRemainder = OneTexel({ 10, 10, 20 });
+		splatmap::Normalize(tiedRemainder);
+		CHECK(tiedRemainder.data == std::vector<uint8_t>{ 64, 64, 127 });
+	}
 }
 
 TEST_CASE("Channel, Rgba and Coverage")

@@ -6,6 +6,7 @@
 #include <lodepng.h>
 
 #include "FileIO.h"
+#include "GridOps.h"
 
 namespace splatmap {
 	Shares FromLayers(const uint8_t* layers, int width, int height, int layerCount, int materials)
@@ -28,34 +29,56 @@ namespace splatmap {
 	void Normalize(Shares& shares)
 	{
 		const int channels = shares.channels;
-		if (channels == 0) {
+		if (channels <= 0 || shares.width <= 0 || shares.height <= 0) {
 			return;
 		}
+		constexpr int stackChannels = 64;
+		auto normalizeRange = [&](size_t tBegin, size_t tEnd) {
+			int remStack[stackChannels];
+			std::vector<int> remHeap;
+			int* remainder = remStack;
+			if (channels > stackChannels) {
+				remHeap.resize(static_cast<size_t>(channels));
+				remainder = remHeap.data();
+			}
+			for (size_t t = tBegin; t < tEnd; t++) {
+				uint8_t* texel = &shares.data[t * channels];
+				int sum = 0;
+				for (int m = 0; m < channels; m++) {
+					sum += texel[m];
+				}
+				if (sum == 0 || sum == 255) {
+					continue;
+				}
+				//Integer parts of value * 255 / sum, then the missing units go to the largest remainders (ties: lower material first)
+				int assigned = 0;
+				for (int m = 0; m < channels; m++) {
+					const int scaled = texel[m] * 255;
+					remainder[m] = scaled % sum;
+					texel[m] = static_cast<uint8_t>(scaled / sum);
+					assigned += texel[m];
+				}
+				while (assigned < 255) {
+					int best = 0;
+					for (int m = 1; m < channels; m++) {
+						if (remainder[m] > remainder[best]) {
+							best = m;
+						}
+					}
+					texel[best]++;
+					remainder[best] = -1;
+					assigned++;
+				}
+			}
+		};
 		const size_t texels = static_cast<size_t>(shares.width) * shares.height;
-		std::vector<int> order(channels);
-		std::vector<int> remainder(channels);
-		for (size_t t = 0; t < texels; t++) {
-			uint8_t* texel = &shares.data[t * channels];
-			int sum = 0;
-			for (int m = 0; m < channels; m++) {
-				sum += texel[m];
-			}
-			if (sum == 0 || sum == 255) {
-				continue;
-			}
-			//Integer parts of value * 255 / sum, then the missing units go to the largest remainders (ties: lower material first)
-			int assigned = 0;
-			for (int m = 0; m < channels; m++) {
-				const int scaled = texel[m] * 255;
-				remainder[m] = scaled % sum;
-				texel[m] = static_cast<uint8_t>(scaled / sum);
-				assigned += texel[m];
-				order[m] = m;
-			}
-			std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return remainder[a] > remainder[b]; });
-			for (int i = 0; assigned < 255; i++, assigned++) {
-				texel[order[i]]++;
-			}
+		if (texels >= 1024 && shares.height > 1) {
+			gridops::ForEachRowChunk(shares.height, [&](int yBegin, int yEnd) {
+				normalizeRange(static_cast<size_t>(yBegin) * shares.width, static_cast<size_t>(yEnd) * shares.width);
+			});
+		}
+		else {
+			normalizeRange(0, texels);
 		}
 	}
 
