@@ -1,5 +1,7 @@
 #include "Shader.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <fstream>
 #include <string>
@@ -69,7 +71,7 @@ bool Shader::Reload()
 	return true;
 }
 
-unsigned int Shader::CompileShader(unsigned int type, const std::string& source, const std::string& filepath) {
+unsigned int Shader::CompileShader(unsigned int type, const std::string& source, const std::vector<std::string>& files) {
     unsigned int id = glCreateShader(type);
     const char* src = source.c_str();
     GLCALL(glShaderSource(id, 1, &src, nullptr));
@@ -82,8 +84,14 @@ unsigned int Shader::CompileShader(unsigned int type, const std::string& source,
         glGetShaderiv(id, GL_INFO_LOG_LENGTH, &length);
         std::string message(length, '\0');
         glGetShaderInfoLog(id, length, &length, message.data());
-        std::cout << "[ERROR] Failed to compile " << ShaderTypeName(type) << " shader: " << filepath << std::endl;
+        std::cout << "[ERROR] Failed to compile " << ShaderTypeName(type) << " shader: " << files.front() << std::endl;
         std::cout << message << std::endl;
+        //Errors give the file as the number set by #line
+        std::cout << "[ERROR] Files of the shader:";
+        for (size_t f = 0; f < files.size(); f++) {
+            std::cout << "\n  " << f << " = " << files[f];
+        }
+        std::cout << std::endl;
         glDeleteShader(id);
         return 0;
     }
@@ -110,16 +118,18 @@ bool Shader::CheckLinkStatus(unsigned int program)
 }
 
 //Reads a shader source and pastes the content of every #include "file" line in its place.
-//#line directives keep compiler error line numbers pointing at the original file (the file itself is not named).
-std::string Shader::ParseShader(const std::string& filepath, std::unordered_set<std::string>& included) {
-    std::ifstream shaderFile(filepath);
+//#line directives keep compiler error line numbers pointing at the original file, which they name by its index in files.
+std::optional<std::string> Shader::ParseShader(const std::string& filepath, std::vector<std::string>& files) {
+    const std::filesystem::path path = std::filesystem::path(filepath).lexically_normal();
+    std::ifstream shaderFile(path);
     if (!shaderFile.is_open()) {
-        std::cout << "[ERROR] Failed to open shader file: " << filepath << std::endl;
-        return "";
+        std::cout << "[ERROR] Failed to open shader file: " << path.generic_string() << std::endl;
+        return std::nullopt;
     }
-    included.insert(filepath);
+    const size_t fileId = files.size();
+    files.push_back(path.generic_string());
 
-    std::string directory = filepath.substr(0, filepath.find_last_of("/\\") + 1);
+    const std::filesystem::path directory = path.parent_path();
     std::stringstream result;
     std::string line;
     int lineNumber = 0;
@@ -130,18 +140,20 @@ std::string Shader::ParseShader(const std::string& filepath, std::unordered_set<
             size_t open = line.find('"', pos);
             size_t close = open == std::string::npos ? std::string::npos : line.find('"', open + 1);
             if (close == std::string::npos) {
-                std::cout << "[ERROR] Malformed #include in " << filepath << ":" << lineNumber << std::endl;
-                return "";
+                std::cout << "[ERROR] Malformed #include in " << files[fileId] << ":" << lineNumber << std::endl;
+                return std::nullopt;
             }
-            std::string includePath = directory + line.substr(open + 1, close - open - 1);
-            if (!included.count(includePath)) {
-                std::string content = ParseShader(includePath, included);
-                if (content.empty()) {
-                    return "";
+            //The same file reached by different paths ("a/../common/x", "common/x") is pasted once
+            const std::string includePath = (directory / line.substr(open + 1, close - open - 1)).lexically_normal().generic_string();
+            if (std::find(files.begin(), files.end(), includePath) == files.end()) {
+                const size_t includeId = files.size();
+                std::optional<std::string> content = ParseShader(includePath, files);
+                if (!content) {
+                    return std::nullopt;
                 }
-                result << "#line 1\n" << content << "\n";
+                result << "#line 1 " << includeId << "\n" << *content << "\n";
             }
-            result << "#line " << lineNumber + 1 << "\n";
+            result << "#line " << lineNumber + 1 << " " << fileId << "\n";
         }
         else {
             result << line << "\n";
@@ -155,9 +167,9 @@ unsigned int Shader::BuildProgram()
     std::vector<unsigned int> compiled;
     bool ok = true;
     for (const auto& [type, filepath] : m_Stages) {
-        std::unordered_set<std::string> included;
-        std::string source = ParseShader(filepath, included);
-        unsigned int id = source.empty() ? 0 : CompileShader(type, source, filepath);
+        std::vector<std::string> files;
+        const std::optional<std::string> source = ParseShader(filepath, files);
+        unsigned int id = source ? CompileShader(type, *source, files) : 0;
         if (id == 0) {
             ok = false;
             break;
@@ -172,10 +184,8 @@ unsigned int Shader::BuildProgram()
             glAttachShader(program, id);
         }
         glLinkProgram(program);
-        if (CheckLinkStatus(program)) {
-            glValidateProgram(program);
-        }
-        else {
+        //No glValidateProgram here: it checks the program against the current GL state (bound textures), which is not the state of its draws
+        if (!CheckLinkStatus(program)) {
             glDeleteProgram(program);
             program = 0;
         }
@@ -218,6 +228,19 @@ void Shader::SetUniform3fvArray(const std::string& name, int count, const glm::v
 		return;
 	}
 	glUniform3fv(GetUniformLocation(name), count, &values[0].x);
+}
+
+void Shader::SetUniform4fvArray(const std::string& name, int count, const glm::vec4* values)
+{
+	if (count <= 0 || !values) {
+		return;
+	}
+	glUniform4fv(GetUniformLocation(name), count, &values[0].x);
+}
+
+void Shader::SetUniform1ui(const std::string& name, unsigned int value)
+{
+	glUniform1ui(GetUniformLocation(name), value);
 }
 
 void Shader::SetUniformMat4f(const std::string& name, const glm::mat4& matrix)

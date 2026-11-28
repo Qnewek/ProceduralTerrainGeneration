@@ -5,10 +5,12 @@
 #include <GL/glew.h>
 #include "glm/glm.hpp"
 
+#include "GpuBindings.h"
+
 class Camera;
 class LightSource;
 
-//Camera, sun and fog of one render pass, for every shader through one uniform block: FrameBlock in common/frame.glsl (std140, binding 1).
+//Camera, sun and fog of one render pass, for every shader through one uniform block: FrameBlock in common/frame.glsl (std140, binding::ubo::frame).
 //Every renderer owns one and uploads it before drawing, so passes with their own camera (2D map, impostor baking, previews) need no
 //care about the others. Only for the thread owning the GL context
 class FrameUniforms
@@ -17,7 +19,7 @@ public:
 	//Must match FrameBlock field by field
 	//Cascades of the sun shadow map, and its texture unit while drawing (sampler shadowMap in common/shadow.glsl)
 	static constexpr int maxShadowCascades = 4;
-	static constexpr int shadowUnit = 15;
+	static constexpr int shadowUnit = binding::unit::shadow;
 
 	struct Block {
 		glm::mat4 view = glm::mat4(1.0f);
@@ -51,7 +53,7 @@ public:
 		glm::vec4 skySun = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
 	};
 	static_assert(sizeof(Block) == 576, "FrameUniforms::Block must match FrameBlock (std140)");
-	static constexpr GLuint binding = 1;
+	static constexpr GLuint blockBinding = binding::ubo::frame;
 
 	FrameUniforms() = default;
 	~FrameUniforms();
@@ -64,7 +66,7 @@ public:
 	//A pass of the camera, with the fog of light up to the view distance of the camera
 	static Block Make(Camera& camera, const LightSource& light);
 
-	//Uploads the block and binds it to binding (the buffer is made on the first call)
+	//Uploads the block and binds it to blockBinding (the buffer is made on the first call)
 	void Upload(const Block& block);
 
 private:

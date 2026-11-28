@@ -7,6 +7,7 @@
 #include "glm/glm.hpp"
 
 #include "EngineExport.h"
+#include "GpuBindings.h"
 
 //One surface material of the terrain, as listed in res/textures/terrain_materials.json
 struct TerrainMaterial {
@@ -52,9 +53,9 @@ public:
 	//Slopes in radians over which materials give way to their cliff materials (no grass grows on cliffs either)
 	glm::vec2 CliffSlopes() const { return glm::radians(glm::vec2(cliffSlopeStart, cliffSlopeEnd)); }
 
-	static constexpr int albedoUnit = 4;
-	static constexpr int detailUnit = 5;
-	static constexpr GLuint blockBinding = 0;
+	static constexpr int albedoUnit = binding::unit::materialAlbedo;
+	static constexpr int detailUnit = binding::unit::materialDetail;
+	static constexpr GLuint blockBinding = binding::ubo::terrainMaterials;
 	//Size of the parameter array in the uniform block (MAX_MATERIALS in materials.glsl)
 	static constexpr int maxMaterials = 16;
 

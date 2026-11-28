@@ -21,7 +21,9 @@ struct NestedKnot {
 	int pad;
 };
 
-layout(std430, binding = 0) readonly buffer WorldInput {
+#include "bindings.glsl"
+
+layout(std430, binding = SSBO_WORLD_INPUT) readonly buffer WorldInput {
 	NoiseParams noises[5];
 	uint permutations[7 * 256];
 	float splines[3 * 1024];

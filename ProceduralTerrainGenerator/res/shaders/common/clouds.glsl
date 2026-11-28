@@ -2,7 +2,9 @@
 //the shape of tiling 3D noises. Shared by the ray march (CloudShaders/cloud_compute.shader) and the cloud shadows (shadow.glsl). Needs frame.glsl.
 //Positions in metres: world position / cloudWind.z
 
-layout(binding = 16) uniform sampler2D cloudWeather;       //Clouds::weatherUnit: r = coverage, g = cloud type (flat .. tall)
+#include "bindings.glsl"
+
+layout(binding = UNIT_CLOUD_WEATHER) uniform sampler2D cloudWeather;       //Clouds::weatherUnit: r = coverage, g = cloud type (flat .. tall)
 
 //Metres covered by one tile of the weather map; LightSource wraps the wind offset at a multiple of it
 const float CLOUD_WEATHER_TILE = 24000.0;

@@ -226,17 +226,21 @@ private:
 	RangeAllocator allocator;
 	//Per frame: ranges, classification and the culled instances in groups
 	Buffer rangesBuffer, classifiedBuffer, drawnBuffer;
-	//Tables: per group counts, offsets and 3-slot fenced ring for statistics; bounds of variants, models; commands
+	//Seven storage blocks of cull_compute.shader (8 guaranteed), so small tables share buffers:
+	//groupsBuffer = per group counts, then per group offsets; tablesBuffer = models, variants (float bits), the groups of the mesh
+	//commands, the groups of the impostor commands (from tablesVariantsAt, ...MeshGroupsAt, ...ImpostorGroupsAt, in uints);
+	//commandsBuffer = mesh commands (5 uints), then impostor commands (4 uints) from commandsImpostorsAt uints.
+	//3-slot fenced ring for statistics (copies of the counts)
 	static constexpr int statsSlots = 3;
 	struct StatsSlot {
 		GLuint buffer = 0;
 		GLsync fence = nullptr;
 		int groups = 0;
 	};
-	GLuint countsBuffer = 0, offsetsBuffer = 0, variantsBuffer = 0, modelsBuffer = 0;
+	GLuint groupsBuffer = 0, tablesBuffer = 0, commandsBuffer = 0;
+	int tablesVariantsAt = 0, tablesMeshGroupsAt = 0, tablesImpostorGroupsAt = 0, commandsImpostorsAt = 0;
 	StatsSlot statsRing[statsSlots] = {};
 	int statsWrite = 0;
-	GLuint meshCommandBuffer = 0, meshGroupBuffer = 0, impostorCommandBuffer = 0, impostorGroupBuffer = 0;
 	std::unique_ptr<Shader> cullShader;
 	int tablesReadyModels = -1;
 	uint64_t tablesVersion = 0;

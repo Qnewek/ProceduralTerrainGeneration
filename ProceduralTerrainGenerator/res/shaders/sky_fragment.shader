@@ -9,7 +9,8 @@ uniform vec3 sunDirection;              // unit vector towards the sun
 uniform vec4 moonDirection;             // xyz = unit vector towards the moon, w = 1 if the moon is on
 uniform bool cloudsOn;
 uniform vec4 viewportRect;              // xy = lower-left corner in window pixels, zw = size
-layout(binding = 13) uniform sampler2D cloudImage;     // Clouds::imageUnit: rgb = light, a = transmittance
+#include "common/bindings.glsl"
+layout(binding = UNIT_CLOUD_IMAGE) uniform sampler2D cloudImage;     // Clouds::imageUnit: rgb = light, a = transmittance
 
 #include "common/sky.glsl"
 

@@ -2,17 +2,20 @@
 //The cloud layer seen from the camera, at a lower resolution than the viewport (Clouds.cpp): a march through the slab of clouds along the
 //ray of every texel, lit by the sun (a short march towards it, two-lobe phase) and by the sky. Output: rgb = light from the clouds
 //(display colors, premultiplied), a = transmittance; the scene behind becomes scene * a + rgb.
-//limitByDepth: the ray ends at the scene (copied depth), texels of the sky are left empty - for a camera at or above the clouds,
-//over the drawn scene; without it the ray goes to the far end of the layer - for the sky, drawn before the scene.
+//limitByDepth: the ray ends at the scene (copied depth), texels of the sky go to the far end of the layer - for a camera at or above the
+//clouds, composited over the drawn scene and the sky (the sky has no clouds then); without it the ray always goes to the far end of the
+//layer - for the sky, drawn before the scene.
+//Empty space is crossed with longer probes without the detail noise; at a cloud the march steps back and goes on with every step.
 //distanceImage: distance (metres of the cloud layer, along the ray) where the light was scattered on average, for the reprojection of
 //cloud_resolve_compute.shader; without a cloud the middle of the slab, without the slab MAX_DISTANCE
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D cloudImage;
 layout(r32f, binding = 1) uniform writeonly image2D distanceImage;
-layout(binding = 11) uniform sampler3D shapeNoise;
-layout(binding = 12) uniform sampler3D detailNoise;
-layout(binding = 13) uniform sampler2D sceneDepth;
+#include "../common/bindings.glsl"
+layout(binding = UNIT_CLOUD_SHAPE) uniform sampler3D shapeNoise;
+layout(binding = UNIT_CLOUD_DETAIL) uniform sampler3D detailNoise;
+layout(binding = UNIT_CLOUD_DEPTH) uniform sampler2D sceneDepth;
 
 uniform mat4 inverseViewProjection;
 uniform mat4 inverseProjection;
@@ -32,6 +35,10 @@ const float FADE_DISTANCE = 25000.0;    //distance over which far clouds fade in
 const int MAX_STEPS = 96;
 const int LIGHT_STEPS = 6;
 const float SUN_INTENSITY = 1.6;
+//Empty space skipping: a probe every SKIP_STEPS steps until one finds a cloud; back to probing after EMPTY_RUN steps in a row without one.
+//A cloud thinner than SKIP_STEPS steps between two empty probes is missed
+const int SKIP_STEPS = 2;
+const int EMPTY_RUN = 3;
 
 float heightFraction(vec3 p)
 {
@@ -126,10 +133,7 @@ void main()
     bool inside = slab(origin, dir, enter, exit);
     if (limitByDepth) {
         float depth = texture(sceneDepth, uv).r;
-        if (depth >= 1.0) {
-            inside = false;
-        }
-        else {
+        if (depth < 1.0) {
             vec4 viewPoint = inverseProjection * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
             exit = min(exit, length(viewPoint.xyz / viewPoint.w) / cloudWind.z);
         }
@@ -158,13 +162,34 @@ void main()
     vec3 scattered = vec3(0.0);
     float transmittance = 1.0;
     float weightedDistance = 0.0, weightSum = 0.0;
-    for (int i = 0; i < steps; i++) {
+    //Steps i at the same points as a march over every step; a step without a cloud adds nothing, so skipping it changes nothing
+    int i = 0;
+    int emptyRun = EMPTY_RUN;   //start by probing
+    int lastEmpty = -1;         //last step known to have no cloud
+    while (i < steps) {
         float t = enter + (float(i) + jitter) * stepLength;
         vec3 p = origin + dir * t;
-        float density = cloudDensity(p, true);
-        if (density <= 0.0) {
+        if (emptyRun >= EMPTY_RUN) {
+            //The detail noise only erodes the cloud, so no density without it means none with it
+            if (cloudDensity(p, false) <= 0.0) {
+                lastEmpty = i;
+                i += SKIP_STEPS;
+                continue;
+            }
+            //A cloud: back to the first step after the last empty one
+            i = lastEmpty + 1;
+            emptyRun = 0;
             continue;
         }
+        float density = cloudDensity(p, true);
+        if (density <= 0.0) {
+            lastEmpty = i;
+            emptyRun++;
+            i++;
+            continue;
+        }
+        emptyRun = 0;
+        i++;
         float h = heightFraction(p);
         //The sky lights the tops, the dark ground less the bases
         vec3 ambient = mix(skyHorizon * 0.75, skyTop, h);

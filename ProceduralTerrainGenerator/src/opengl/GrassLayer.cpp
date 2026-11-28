@@ -10,6 +10,7 @@
 #include "Camera.h"
 #include "ChunkWorld.h"
 #include "Frustum.h"
+#include "GpuBindings.h"
 #include "LightSource.h"
 #include "Shader.h"
 #include "TerrainMaterials.h"
@@ -17,8 +18,10 @@
 #include "VegetationPlacement.h"
 
 namespace {
-	//Texture units of the chunk maps while placing (the terrain binds its own before every draw)
-	constexpr int heightUnit = 11, surfaceUnit = 12, splatUnit = 13;
+	//Texture units of the chunk maps while placing (layout(binding) in the shader; the terrain binds its own before every draw)
+	constexpr int heightUnit = binding::unit::grassHeight, surfaceUnit = binding::unit::grassSurface, splatUnit = binding::unit::grassSplat;
+	//Threads of a workgroup of grass_compute.shader along x
+	constexpr GLuint placeGroupSize = 64;
 	constexpr int bladeBytes = 32;
 	constexpr GLuint emptyCommand[4] = { GrassLayer::bladeVertices, 0, 0, 0 };
 }
@@ -167,27 +170,23 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 
 	glNamedBufferSubData(commandBuffer, 0, sizeof(emptyCommand), emptyCommand);
 	placeShader->Bind();
-	const GLuint program = placeShader->GetRendererID();
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bladeBuffer);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, commandBuffer);
-	placeShader->SetUniform1i("heightMap", heightUnit);
-	placeShader->SetUniform1i("surfaceMap", surfaceUnit);
-	placeShader->SetUniform1i("splatMap", splatUnit);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::blades, bladeBuffer);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::bladeCommand, commandBuffer);
 	placeShader->SetUniform1i("textureSize", ChunkWorld::textureSize);
 	placeShader->SetUniform1i("slots", slots);
 	placeShader->SetUniform2f("mapOrigin", mapOrigin.x, mapOrigin.y);
 	placeShader->SetUniform1f("worldUnitsPerTexel", wupt);
 	placeShader->SetUniform1f("heightScale", settings.heightScale);
 	placeShader->SetUniform3fv("eye", eye);
-	glUniform4fv(glGetUniformLocation(program, "planes"), 6, &frustum.Planes()[0].x);
-	glUniform1ui(glGetUniformLocation(program, "capacity"), capacity);
+	placeShader->SetUniform4fvArray("planes", 6, &frustum.Planes()[0]);
+	placeShader->SetUniform1ui("capacity", capacity);
 	placeShader->SetUniform1f("density", density);
 	placeShader->SetUniform1f("range", rangeUnits);
 	placeShader->SetUniform1f("bladeHeight", bladeHeight * units);
 	placeShader->SetUniform1f("bladeWidth", bladeWidth * units);
 	const glm::vec2 cliff = materials.CliffSlopes();
 	placeShader->SetUniform2f("cliffSlopes", cliff.x, cliff.y);
-	glUniform4fv(glGetUniformLocation(program, "materials"), TerrainMaterials::maxMaterials, &materialData[0].x);
+	placeShader->SetUniform4fvArray("materials", TerrainMaterials::maxMaterials, materialData);
 	placeShader->SetUniform1i("materialCount", materialCount);
 	for (const ChunkWorld::GroundChunk& g : ground) {
 		const int step = 1 << g.level;
@@ -206,8 +205,10 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 		placeShader->SetUniform1i("step", step);
 		placeShader->SetUniform2i("regionMin", regionMin.x, regionMin.y);
 		placeShader->SetUniform2i("regionSize", size.x, size.y);
-		const GLuint threads = static_cast<GLuint>(size.x) * static_cast<GLuint>(size.y) * static_cast<GLuint>(slots);
-		glDispatchCompute((threads + 63) / 64, 1, 1);
+		//x = slots of the texels of a row, y = rows: each dimension grows with the side of the region only, so it stays far below the
+		//65535 groups OpenGL guarantees (one dimension for the whole region reached it at 128² texels and 256 slots)
+		const GLuint perRow = static_cast<GLuint>(size.x) * static_cast<GLuint>(slots);
+		glDispatchCompute((perRow + placeGroupSize - 1) / placeGroupSize, static_cast<GLuint>(size.y), 1);
 	}
 	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 	StatsSlot& slot = statsRing[statsWrite];
@@ -220,12 +221,12 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 	drawShader->Bind();
 	frameUniforms.Upload(TerrainView::FrameBlock(camera, light, settings, glm::vec2(0.0f), glm::vec2(0.0f)));
 	drawShader->SetModel(glm::scale(glm::mat4(1.0f), glm::vec3(modelScale)));
-	glUniform1ui(glGetUniformLocation(drawShader->GetRendererID(), "capacity"), capacity);
+	drawShader->SetUniform1ui("capacity", capacity);
 	const float angle = glm::radians(windAngle);
 	drawShader->SetUniform2f("windDirection", std::cos(angle), std::sin(angle));
 	drawShader->SetUniform1f("windStrength", windStrength);
 	drawShader->SetUniform1f("windSpeed", windSpeed);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bladeBuffer);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::blades, bladeBuffer);
 	const GLboolean culling = glIsEnabled(GL_CULL_FACE);
 	glDisable(GL_CULL_FACE);
 	if (settings.wireFrame) {

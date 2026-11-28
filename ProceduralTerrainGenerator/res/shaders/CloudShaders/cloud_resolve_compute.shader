@@ -8,7 +8,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D resolved;
 layout(rgba16f, binding = 1) uniform readonly image2D march;
 layout(r32f, binding = 2) uniform readonly image2D marchDistance;
-layout(binding = 11) uniform sampler2D history;
+#include "../common/bindings.glsl"
+layout(binding = UNIT_CLOUD_HISTORY) uniform sampler2D history;
 
 uniform mat4 inverseViewProjection;
 uniform mat4 previousViewProjection;

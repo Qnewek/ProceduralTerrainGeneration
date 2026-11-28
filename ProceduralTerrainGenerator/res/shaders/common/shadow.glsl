@@ -3,7 +3,7 @@
 
 #include "clouds.glsl"
 
-layout(binding = 15) uniform sampler2DArrayShadow shadowMap;   //FrameUniforms::shadowUnit
+layout(binding = UNIT_SHADOW) uniform sampler2DArrayShadow shadowMap;   //FrameUniforms::shadowUnit
 
 //Share of the last cascade over which shadows fade out
 const float SHADOW_FADE = 0.15;

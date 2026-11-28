@@ -13,7 +13,7 @@
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
-layout(rgba32f, binding = 0) uniform writeonly image2D colorMap;
+layout(rgba8, binding = 0) uniform writeonly image2D colorMap;		// GpuHeightGenerator::colorFormat
 layout(r32i, binding = 1) uniform writeonly iimage2D idMap;
 // Layer l holds the weights of materials 4l to 4l + 3 (MAX_MATERIALS / 4 layers)
 layout(rgba8, binding = 2) uniform writeonly image2DArray splatMap;
@@ -21,8 +21,9 @@ layout(r32f, binding = 3) uniform readonly image2D heights;		// map units
 layout(rg16f, binding = 4) uniform readonly image2D climateMap;	// continentalness, mountainousness
 layout(rg8ui, binding = 5) uniform readonly uimage2D paintMap;	// slot of the palette, strength 0-255
 layout(r8ui, binding = 6) uniform readonly uimage2D classMap;	// land cover class, 0 = none (a 1x1 texture of 0 without land cover)
+#include "../common/bindings.glsl"
 // Allowed biomes of each class code: bit i = biome i (x = biomes 0-31, y = 32-63); 0 = all (mapbiomes::ClassMasks)
-layout(std430, binding = 2) readonly buffer ClassMasks {
+layout(std430, binding = SSBO_CLASS_MASKS) readonly buffer ClassMasks {
 	uvec2 classMasks[256];
 };
 uniform int paintBiomes[256];	// biome of each slot, -1 = automatic

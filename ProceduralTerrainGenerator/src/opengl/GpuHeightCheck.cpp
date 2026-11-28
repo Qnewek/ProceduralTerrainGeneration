@@ -36,6 +36,16 @@ namespace {
 	constexpr int mapWidth = 1100, mapHeight = 257;
 	//Same distance between texels as in TerrainView; a power of two, so dividing by it rounds nothing
 	constexpr float surfaceTexelSize = 4.0f;
+	//Biome colors are stored in 8 bits per channel (GpuHeightGenerator::colorFormat): one step of rounding
+	constexpr float colorTolerance = 1.0f / 255.0f + 1e-5f;
+	//The surface map is half float (GpuSurfacePass::format): 11 significant bits, so a relative error up to 2^-11
+	constexpr float surfaceRelativeTolerance = 1.0f / 1024.0f;
+
+	bool SameColor(const glm::vec3& a, const glm::vec3& b)
+	{
+		const glm::vec3 d = glm::abs(a - b);
+		return std::max({ d.r, d.g, d.b }) <= colorTolerance;
+	}
 
 	//One line of the report, padded so that results form a column
 	void Report(const std::string& name, const std::string& details, bool ok)
@@ -332,7 +342,7 @@ namespace {
 
 	BiomeResult GenerateBiomeMaps(GpuHeightGenerator& gpu, const BiomeConfig& biomes)
 	{
-		TextureClass colors(mapWidth, mapHeight, GL_RGBA32F), ids(mapWidth, mapHeight, GL_R32I);
+		TextureClass colors(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids(mapWidth, mapHeight, GL_R32I);
 		gpu.GenerateBiomes(biomes, TerrainConfig::Default(), MapArea{}, colors, ids);
 		BiomeResult result{ BiomeMap(mapWidth, mapHeight), std::vector<glm::vec4>(static_cast<size_t>(mapWidth) * mapHeight) };
 		ids.Read(GL_RED_INTEGER, GL_INT, static_cast<int>(result.ids.Size() * sizeof(int)), result.ids.Data());
@@ -379,7 +389,7 @@ namespace {
 				continue;
 			}
 			counts[id]++;
-			wrongColor += glm::vec3(sharp.colors[i]) != table[id].color ? 1 : 0;
+			wrongColor += SameColor(glm::vec3(sharp.colors[i]), table[id].color) ? 0 : 1;
 		}
 		const size_t present = static_cast<size_t>(std::count_if(counts.begin(), counts.end(), [](size_t c) { return c > 0; }));
 		//The default world has more than one biome on a map this large
@@ -397,7 +407,7 @@ namespace {
 		size_t outside = 0, mixed = 0;
 		for (size_t i = 0; i < blended.colors.size(); i++) {
 			const glm::vec3 c(blended.colors[i]);
-			const bool inside = glm::all(glm::greaterThanEqual(c, low - 1e-5f)) && glm::all(glm::lessThanEqual(c, high + 1e-5f));
+			const bool inside = glm::all(glm::greaterThanEqual(c, low - colorTolerance)) && glm::all(glm::lessThanEqual(c, high + colorTolerance));
 			outside += inside ? 0 : 1;
 			mixed += c != glm::vec3(sharp.colors[i]) ? 1 : 0;
 		}
@@ -553,7 +563,7 @@ namespace {
 	std::vector<std::array<int, biome::maxMaterials>> GenerateSplat(GpuHeightGenerator& gpu, const BiomeConfig& biomes, const MapArea& area,
 		int width, int height)
 	{
-		TextureClass colors(width, height, GL_RGBA32F), ids(width, height, GL_R32I);
+		TextureClass colors(width, height, GpuHeightGenerator::colorFormat), ids(width, height, GL_R32I);
 		TextureClass splat(width, height, GL_RGBA8, GpuHeightGenerator::splatLayers);
 		gpu.GenerateBiomes(biomes, TerrainConfig::Default(), area, colors, ids, &splat);
 		const size_t texels = static_cast<size_t>(width) * height;
@@ -729,14 +739,14 @@ namespace {
 
 		bool allOk = true;
 		for (const WorldCase& c : cases) {
-			TextureClass height(mapWidth, mapHeight, GL_R32F), colors(mapWidth, mapHeight, GL_RGBA32F), ids(mapWidth, mapHeight, GL_R32I);
+			TextureClass height(mapWidth, mapHeight, GL_R32F), colors(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids(mapWidth, mapHeight, GL_R32I);
 			TextureClass splat(mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			gpu.GenerateTerrain(c.terrain, c.area, height, &c.biomes);
 			gpu.GenerateBiomes(c.biomes, c.terrain, c.area, colors, ids, &splat);
 			const auto separate = std::array{ ReadBytes(height, GL_RED, GL_FLOAT, 4), ReadBytes(colors, GL_RGBA, GL_FLOAT, 16),
 				ReadBytes(ids, GL_RED_INTEGER, GL_INT, 4), ReadBytes(splat, GL_RGBA, GL_UNSIGNED_BYTE, 4) };
 
-			TextureClass height1(mapWidth, mapHeight, GL_R32F), colors1(mapWidth, mapHeight, GL_RGBA32F), ids1(mapWidth, mapHeight, GL_R32I);
+			TextureClass height1(mapWidth, mapHeight, GL_R32F), colors1(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids1(mapWidth, mapHeight, GL_R32I);
 			TextureClass splat1(mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			gpu.GenerateWorld(c.terrain, c.biomes, c.area, height1, colors1, ids1, &splat1);
 			const auto single = std::array{ ReadBytes(height1, GL_RED, GL_FLOAT, 4), ReadBytes(colors1, GL_RGBA, GL_FLOAT, 16),
@@ -770,7 +780,7 @@ namespace {
 		bool allOk = true;
 		const auto check = [&](const std::string& name, GLenum format, GLenum type, const std::function<void(const MapArea&, TextureClass&)>& generate) {
 			const int bytes = format == GL_RGBA ? 16 : 4;
-			const GLenum internalFormat = format == GL_RED_INTEGER ? GL_R32I : format == GL_RGBA ? GL_RGBA32F : GL_R32F;
+			const GLenum internalFormat = format == GL_RED_INTEGER ? GL_R32I : format == GL_RGBA ? GpuHeightGenerator::colorFormat : GL_R32F;
 			TextureClass whole(mapWidth, mapHeight, internalFormat);
 			generate(MapArea{}, whole);
 			std::vector<unsigned char> wholeData(static_cast<size_t>(mapWidth) * mapHeight * bytes), partData(static_cast<size_t>(partWidth) * partHeight * bytes);
@@ -816,7 +826,7 @@ namespace {
 		const BiomeConfig biomes = BiomeConfig::Default();
 		check("chunk: biome modifiers", GL_RED, GL_FLOAT, [&](const MapArea& area, TextureClass& t) { gpu.GenerateTerrain(layered, area, t, &biomes); });
 		check("chunk: biome ids", GL_RED_INTEGER, GL_INT, [&](const MapArea& area, TextureClass& ids) {
-			TextureClass colors(ids.GetWidth(), ids.GetHeight(), GL_RGBA32F);
+			TextureClass colors(ids.GetWidth(), ids.GetHeight(), GpuHeightGenerator::colorFormat);
 			gpu.GenerateBiomes(biomes, terrain, area, colors, ids);
 		});
 		check("chunk: blended biome colors", GL_RGBA, GL_FLOAT, [&](const MapArea& area, TextureClass& colors) {
@@ -845,8 +855,8 @@ namespace {
 		{
 			const glm::ivec2 moved(-517, 61);
 			const MapArea area{ glm::vec2(moved), 1.0f, glm::ivec2(mapWidth, mapHeight) };
-			TextureClass h0(mapWidth, mapHeight, GL_R32F), c0(mapWidth, mapHeight, GL_RGBA32F), i0(mapWidth, mapHeight, GL_R32I);
-			TextureClass h1(mapWidth, mapHeight, GL_R32F), c1(mapWidth, mapHeight, GL_RGBA32F), i1(mapWidth, mapHeight, GL_R32I);
+			TextureClass h0(mapWidth, mapHeight, GL_R32F), c0(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), i0(mapWidth, mapHeight, GL_R32I);
+			TextureClass h1(mapWidth, mapHeight, GL_R32F), c1(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), i1(mapWidth, mapHeight, GL_R32I);
 			gpu.GenerateWorld(layered, biomes, MapArea{}, h0, c0, i0);
 			gpu.GenerateWorld(layered, biomes, area, h1, c1, i1);
 			const size_t texels = static_cast<size_t>(mapWidth) * mapHeight;
@@ -1036,10 +1046,10 @@ namespace {
 
 			//One pass equals the terrain and the biomes generated apart (the humidity of rivers changes the biomes and their modifiers,
 			//the bed material the splat map), and the bed shows in the splat map
-			TextureClass height(mapWidth, mapHeight, GL_R32F), colors(mapWidth, mapHeight, GL_RGBA32F), ids(mapWidth, mapHeight, GL_R32I);
+			TextureClass height(mapWidth, mapHeight, GL_R32F), colors(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids(mapWidth, mapHeight, GL_R32I);
 			TextureClass splat(mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			gpu.GenerateWorld(terrain, biomes, caseArea, height, colors, ids, &splat, &input);
-			TextureClass colors2(mapWidth, mapHeight, GL_RGBA32F), ids2(mapWidth, mapHeight, GL_R32I);
+			TextureClass colors2(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids2(mapWidth, mapHeight, GL_R32I);
 			TextureClass splat2(mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			gpu.GenerateBiomes(biomes, terrain, caseArea, colors2, ids2, &splat2, &input);
 			const HeightField single = ReadHeight(height);
@@ -1053,7 +1063,7 @@ namespace {
 			const bool splatSame = splatBytes == ReadBytes(splat2, GL_RGBA, GL_UNSIGNED_BYTE, 4);
 			//Texels where the bed material took over only because of the river (some biomes use it too).
 			//Material m is byte (m / 4) layer, m % 4 channel; layers follow each other
-			TextureClass colors3(mapWidth, mapHeight, GL_RGBA32F), ids3(mapWidth, mapHeight, GL_R32I);
+			TextureClass colors3(mapWidth, mapHeight, GpuHeightGenerator::colorFormat), ids3(mapWidth, mapHeight, GL_R32I);
 			TextureClass splat3(mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			gpu.GenerateBiomes(biomes, terrain, caseArea, colors3, ids3, &splat3);
 			const std::vector<unsigned char> noRiverBytes = ReadBytes(splat3, GL_RGBA, GL_UNSIGNED_BYTE, 4);
@@ -1107,7 +1117,7 @@ namespace {
 				input.At(x, y) = h(static_cast<float>(x), static_cast<float>(y));
 			}
 		}
-		TextureClass inputTexture(width, height, GL_R32F), output(width, height, GL_RGBA32F);
+		TextureClass inputTexture(width, height, GL_R32F), output(width, height, GpuSurfacePass::format);
 		inputTexture.Upload(input.Data(), GL_RED, GL_FLOAT);
 		pass.Run(inputTexture, surfaceTexelSize, output);
 		std::vector<Derivatives> result(static_cast<size_t>(width) * height);
@@ -1118,14 +1128,16 @@ namespace {
 			for (int x = 0; x < width; x++) {
 				const Derivatives& d = result[static_cast<size_t>(y) * width + x];
 				const Derivatives e = expected(x, y);
-				worst = std::max({ worst, std::abs(d.dx - e.dx), std::abs(d.dy - e.dy), std::abs(d.laplacian - e.laplacian) });
+				//Error relative to the size of the expected value (half floats), absolute near zero
+				const auto error = [](float got, float want) { return std::abs(got - want) / std::max(std::abs(want), 1.0f); };
+				worst = std::max({ worst, error(d.dx, e.dx), error(d.dy, e.dy), error(d.laplacian, e.laplacian) });
 				if (!std::isfinite(d.dx) || !std::isfinite(d.dy) || !std::isfinite(d.laplacian)) {
 					worst = INFINITY;
 				}
 			}
 		}
-		//Inputs are small integers and halves, so the differences are exact up to a rounding or two
-		const bool ok = worst <= 1e-5f;
+		//Inputs are small integers and halves, so the differences are exact up to the rounding to half floats
+		const bool ok = worst <= surfaceRelativeTolerance;
 		std::ostringstream details;
 		details << "largest error " << std::scientific << std::setprecision(1) << worst;
 		Report(name, details.str(), ok);
@@ -1188,7 +1200,7 @@ namespace {
 			HeightField before(width, height), after(width, height);
 			fill(before, 0.0f, rect);
 			fill(after, 0.75f, rect);
-			TextureClass input(width, height, GL_R32F), updated(width, height, GL_RGBA32F), whole(width, height, GL_RGBA32F);
+			TextureClass input(width, height, GL_R32F), updated(width, height, GpuSurfacePass::format), whole(width, height, GpuSurfacePass::format);
 			input.Upload(before.Data(), GL_RED, GL_FLOAT);
 			pass.Run(input, surfaceTexelSize, updated);
 			input.Upload(after.Data(), GL_RED, GL_FLOAT);
@@ -1517,7 +1529,7 @@ namespace {
 		heightTexture.Upload(units.Data(), GL_RED, GL_FLOAT);
 		climateTexture.Upload(climate.packed.data(), GL_RG, GL_HALF_FLOAT);
 		struct Targets {
-			TextureClass colors{ mapWidth, mapHeight, GL_RGBA32F };
+			TextureClass colors{ mapWidth, mapHeight, GpuHeightGenerator::colorFormat };
 			TextureClass ids{ mapWidth, mapHeight, GL_R32I };
 			TextureClass splat{ mapWidth, mapHeight, GL_RGBA8, GpuHeightGenerator::splatLayers };
 		};
@@ -1608,7 +1620,7 @@ namespace {
 			return result;
 		};
 		auto matches = [&](const Comparison& c) {
-			return c.idMismatch == 0 && c.ambiguous < texels / 1000 && c.colorError <= 1e-5f && c.splatError <= 1.0f / 255.0f + 1e-4f;
+			return c.idMismatch == 0 && c.ambiguous < texels / 1000 && c.colorError <= colorTolerance && c.splatError <= 1.0f / 255.0f + 1e-4f;
 		};
 		auto details = [](const Comparison& c) {
 			std::ostringstream text;
@@ -1625,7 +1637,7 @@ namespace {
 		std::ostringstream colorDetails, splatDetails;
 		colorDetails << "largest difference " << std::scientific << std::setprecision(1) << plain.colorError;
 		splatDetails << "largest difference " << std::scientific << std::setprecision(1) << plain.splatError;
-		const bool colorsOk = plain.colorError <= 1e-5f;
+		const bool colorsOk = plain.colorError <= colorTolerance;
 		const bool splatOk = plain.splatError <= 1.0f / 255.0f + 1e-4f;
 		Report("mapbiomes: colors match the CPU", colorDetails.str(), colorsOk);
 		Report("mapbiomes: splat matches the CPU", splatDetails.str(), splatOk);
@@ -1813,7 +1825,8 @@ namespace {
 		//two passes = modified + biomes with the splat map, the way the maps with biomes were generated before GenerateWorld
 		std::cout << "\nGPU time [ms]   terrain   modified   biomes   +splat   two passes   one pass   surface map\n";
 		for (int size : { 512, 1024, 2048, 4096 }) {
-			TextureClass height(size, size, GL_R32F), colors(size, size, GL_RGBA32F), ids(size, size, GL_R32I), surface(size, size, GL_RGBA32F);
+			TextureClass height(size, size, GL_R32F), colors(size, size, GpuHeightGenerator::colorFormat), ids(size, size, GL_R32I),
+				surface(size, size, GpuSurfacePass::format);
 			TextureClass splat(size, size, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			const double terrainMs = MedianMs([&] {
 				gpu.GenerateTerrain(config, MapArea{}, height);
@@ -1853,7 +1866,7 @@ namespace {
 		const TerrainConfig nestedConfig = NestedFromLayered(false);
 		std::cout << "nested [ms]     terrain   (layered)   one pass   (layered)\n";
 		for (int size : { 1024, 4096 }) {
-			TextureClass height(size, size, GL_R32F), colors(size, size, GL_RGBA32F), ids(size, size, GL_R32I);
+			TextureClass height(size, size, GL_R32F), colors(size, size, GpuHeightGenerator::colorFormat), ids(size, size, GL_R32I);
 			TextureClass splat(size, size, GL_RGBA8, GpuHeightGenerator::splatLayers);
 			const auto terrainMs = [&](const TerrainConfig& t) {
 				return MedianMs([&] {
@@ -1872,7 +1885,7 @@ namespace {
 				<< std::setw(11) << onePassMs(nestedConfig) << std::setw(12) << onePassMs(config) << std::defaultfloat << "\n" << std::left;
 		}
 		//What a sculpt frame pays for the surface map: the square of a 128-texel brush instead of the whole map
-		TextureClass regionHeight(4096, 4096, GL_R32F), regionSurface(4096, 4096, GL_RGBA32F);
+		TextureClass regionHeight(4096, 4096, GL_R32F), regionSurface(4096, 4096, GpuSurfacePass::format);
 		gpu.GenerateTerrain(config, MapArea{}, regionHeight);
 		const double regionMs = MedianMs([&] {
 			surfacePass.RunRegion(regionHeight, surfaceTexelSize, regionSurface, glm::ivec4(1900, 1900, 257, 257));

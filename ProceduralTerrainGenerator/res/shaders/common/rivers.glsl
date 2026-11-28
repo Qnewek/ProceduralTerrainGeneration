@@ -15,8 +15,9 @@ uniform int riverBedMaterial;	// material of the bed in the splat map, -1 = none
 
 // RIVERS_REGION (RiverMap): offset to the nearest course (xy, texels), distance to it, half width; surface of that river (continuous across
 // a waterfall), lake surface, drop of a waterfall near and drop * distance along the course from its fall line (hydrology::LevelTexel)
-layout(binding = 20) uniform sampler2D riverMap;
-layout(binding = 21) uniform sampler2D riverLevels;
+#include "bindings.glsl"
+layout(binding = UNIT_RIVER_MAP) uniform sampler2D riverMap;
+layout(binding = UNIT_RIVER_LEVELS) uniform sampler2D riverLevels;
 // Half width (texels) of the step of a waterfall along the course = hydrology::fallEdge
 const float FALL_EDGE = 0.75;
 

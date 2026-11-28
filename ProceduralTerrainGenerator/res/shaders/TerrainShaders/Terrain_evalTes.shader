@@ -6,13 +6,13 @@ in vec2 TextureCoord[];
 out float Height;
 out vec3 FragPos;
 out vec3 aColor;
-out vec3 aNormal;
 out vec3 TerrainPos;    //world position before modelScale, for textures that stay on the terrain
 out vec2 MapCoord;      //texture coordinate of the maps, for the splat map sampled per pixel
 
-uniform sampler2D heightMap;
-uniform sampler2D biomeMap;
-uniform sampler2D surfaceMap;   //gradient and Laplacian of heightMap per world unit (surface_compute.shader)
+#include "../common/bindings.glsl"
+uniform sampler2D heightMap;    //TerrainView::Layer of the drawn heights, set per draw
+layout(binding = UNIT_BIOME_COLORS) uniform sampler2D biomeMap;
+layout(binding = UNIT_SURFACE) uniform sampler2D surfaceMap;   //gradient and Laplacian of heightMap per world unit (surface_compute.shader)
 uniform int displayMode;
 uniform float heightScale;
 uniform vec2 texelWorldSize;    //size of one height map texel in world units (x, z), before model
@@ -41,10 +41,6 @@ void main()
     MapCoord = texCoord;
 
     Height =  texture(heightMap, texCoord).r * heightScale;
-
-    //Map y goes along world +Z
-    vec4 derivatives = texture(surfaceMap, texCoord);
-    aNormal = normalize(normalMatrix * surfaceNormal(derivatives, heightScale));
 
     vec4 p00 = gl_in[0].gl_Position;
     vec4 p01 = gl_in[1].gl_Position;
@@ -83,7 +79,7 @@ void main()
     }
     else if(displayMode == 4){
         //Green when flat, yellow at half of SLOPE_RED, red from SLOPE_RED up
-        float t = clamp(surfaceSlope(derivatives, heightScale) / SLOPE_RED, 0.0, 1.0);
+        float t = clamp(surfaceSlope(texture(surfaceMap, texCoord), heightScale) / SLOPE_RED, 0.0, 1.0);
         if (t < 0.5)
             aColor = mix(vec3(0.15, 0.6, 0.15), vec3(0.95, 0.85, 0.1), t * 2.0);
         else
@@ -93,13 +89,14 @@ void main()
         //Blue in hollows and valleys, red on hills and ridges, white where the surface is flat or evenly sloped;
         //Laplacian * texel area / 4 = how far the point lies below the mean of its neighbours
         float area = texelWorldSize.x * texelWorldSize.y;
-        float t = clamp(surfaceCurvature(derivatives, heightScale) * area / 4.0 / CURVATURE_FULL, -1.0, 1.0);
+        float t = clamp(surfaceCurvature(texture(surfaceMap, texCoord), heightScale) * area / 4.0 / CURVATURE_FULL, -1.0, 1.0);
         if (t >= 0.0)
             aColor = mix(vec3(0.95), vec3(0.15, 0.3, 0.9), t);
         else
             aColor = mix(vec3(0.95), vec3(0.85, 0.15, 0.1), -t);
     }
-    //Lighting is done in world space; the 2D map mode only swaps view/projection for a top-down orthographic camera
+    //Lighting is done in world space; the 2D map mode only swaps view/projection for a top-down orthographic camera.
+    //Terrain_depthTes.shader (shadow cascades) computes the same position
     vec4 worldPos = model * p;
     FragPos = worldPos.xyz;
     //model = scale(modelScale) * translate, with a uniform scale, so model[0][0] = modelScale

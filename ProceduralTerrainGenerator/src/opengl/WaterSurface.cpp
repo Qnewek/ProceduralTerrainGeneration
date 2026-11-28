@@ -7,6 +7,7 @@
 
 #include "Camera.h"
 #include "ChunkWorld.h"
+#include "GpuBindings.h"
 #include "LightSource.h"
 #include "RiverMap.h"
 #include "Shader.h"
@@ -15,8 +16,10 @@
 #include "VegetationPlacement.h"
 
 namespace {
-	//Texture units while drawing water: height map under it, copies of the scene color and depth
-	constexpr int heightUnit = 11, sceneColorUnit = 12, sceneDepthUnit = 13;
+	//Texture units while drawing water (layout(binding) in the shaders): height map under it, copies of the scene color and depth,
+	//height range of the chunk under a quad
+	constexpr int heightUnit = binding::unit::waterHeight, sceneColorUnit = binding::unit::sceneColor, sceneDepthUnit = binding::unit::sceneDepth;
+	constexpr int rangeUnit = binding::unit::waterLowest;
 }
 
 WaterSurface::WaterSurface() = default;
@@ -57,7 +60,7 @@ void WaterSurface::Draw(const ChunkWorld& chunks, Camera& camera, const LightSou
 			continue;
 		}
 		const float side = static_cast<float>(ChunkWorld::chunkSize * (1 << g.level)) * TerrainView::worldUnitsPerTexel;
-		quads.push_back({ g.height, mapOrigin + glm::vec2(g.coord) * side, glm::vec2(side), uvMin, uvMax });
+		quads.push_back({ g.height, mapOrigin + glm::vec2(g.coord) * side, glm::vec2(side), uvMin, uvMax, g.heightRange });
 	}
 	DrawQuads(quads, camera, light, settings, waterLevel, chunks.FlatViewMin(), chunks.FlatViewMax(), RiverWater{ rivers, mapOrigin });
 }
@@ -108,9 +111,6 @@ void WaterSurface::SetCommonUniforms(Shader& program, const FrameUniforms::Block
 {
 	program.SetModel(glm::scale(glm::mat4(1.0f), glm::vec3(settings.modelScale)));
 	program.SetUniform1i("flatView", settings.map2d);
-	program.SetUniform1i("heightMap", heightUnit);
-	program.SetUniform1i("sceneColor", sceneColorUnit);
-	program.SetUniform1i("sceneDepth", sceneDepthUnit);
 	program.SetUniformMat4f("inverseProjection", glm::inverse(block.projection));
 	program.SetUniform4f("viewportRect", static_cast<float>(viewport.x), static_cast<float>(viewport.y), static_cast<float>(viewport.z),
 		static_cast<float>(viewport.w));
@@ -170,6 +170,10 @@ void WaterSurface::DrawQuads(const std::vector<Quad>& list, Camera& camera, cons
 		glBindVertexArray(vao);
 		for (const Quad& q : list) {
 			q.height->Bind(heightUnit);
+			if (q.heightRange) {
+				q.heightRange->Bind(rangeUnit);
+			}
+			shader->SetUniform1i("skipDry", q.heightRange ? 1 : 0);
 			shader->SetUniform2f("corner", q.corner.x, q.corner.y);
 			shader->SetUniform2f("size", q.size.x, q.size.y);
 			shader->SetUniform2f("uvMin", q.uvMin.x, q.uvMin.y);

@@ -6,6 +6,7 @@
 #include <GL/glew.h>
 #include "glm/glm.hpp"
 
+#include "GpuBindings.h"
 #include "Hydrology.h"
 #include "TextureClass.h"
 
@@ -14,9 +15,9 @@
 class RiverMap
 {
 public:
-	//Texture units the generating compute shaders read the maps from (layout(binding) in common/rivers.glsl)
-	static constexpr unsigned int riverUnit = 20;
-	static constexpr unsigned int levelUnit = 21;
+	//Texture units the generating compute shaders read the maps from (layout(binding) in common/rivers.glsl), bound before every dispatch
+	static constexpr unsigned int riverUnit = binding::unit::riverMap;
+	static constexpr unsigned int levelUnit = binding::unit::riverLevels;
 
 	RiverMap() = default;
 	~RiverMap();

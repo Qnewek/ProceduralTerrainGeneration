@@ -40,7 +40,7 @@ public:
 	//Fills the maps of one chunk, textureSize x textureSize texels
 	//@param area - map positions of the texels and the island size, for GpuHeightGenerator
 	//@param height - GL_R32F
-	//@param colors, ids, splat - GL_RGBA32F, GL_R32I and the splat map (GpuHeightGenerator::GenerateBiomes), nullptr while biomes are off
+	//@param colors, ids, splat - GpuHeightGenerator::colorFormat, GL_R32I and the splat map (GpuHeightGenerator::GenerateBiomes), nullptr while biomes are off
 	using GenerateFn = std::function<void(const MapArea& area, TextureClass& height, TextureClass* colors, TextureClass* ids, TextureClass* splat)>;
 
 	bool Initialize();
@@ -87,7 +87,7 @@ public:
 
 	void Draw(Renderer& renderer, Camera& camera, LightSource& light, const TerrainRenderSettings& settings);
 	//Depth pass of a shadow cascade: the chunks in range (not only the visible ones: terrain behind the camera casts shadows into view)
-	//inside the sun view
+	//inside the sun view, with a depth-only program (the position of the terrain shader, no maps of the surface)
 	//@param block - ShadowMap::CascadeBlock; @param sunViewProjection - its projection * view
 	void DrawShadow(Renderer& renderer, const FrameUniforms::Block& block, const glm::mat4& sunViewProjection, const TerrainRenderSettings& settings);
 
@@ -106,6 +106,7 @@ public:
 		const TextureClass* surface = nullptr;
 		const TextureClass* ids = nullptr;		//nullptr while biomes are off
 		const TextureClass* splat = nullptr;	//material shares (as ids)
+		const TextureClass* heightRange = nullptr;	//1 x 1 GL_RG32F: lowest and highest value of height (margin included)
 		float distance = 0.0f;					//from the camera of the last Plan, XZ in world units
 	};
 	//Ground chunks of level at most coarsest within maxDistance of the camera of the last Plan, nearest first
@@ -136,6 +137,7 @@ private:
 		int level = 0;
 		glm::ivec2 coord = glm::ivec2(0);	//in chunks of its level
 		std::unique_ptr<TextureClass> height, surface, colors, ids, splat;
+		std::unique_ptr<TextureClass> heightRange;	//GroundChunk::heightRange
 		uint64_t version = 0;		//worldVersion it was generated for; 0 = never generated
 		uint64_t generation = 0;	//unique number of its last generation
 		uint64_t lastSeen = 0;		//frame of the last Plan that visited it
@@ -158,8 +160,11 @@ private:
 	bool InView(int level, glm::ivec2 coord, const View& view) const;
 	//Whether the chunk has texels inside the bounds (always without bounds)
 	bool InBounds(int level, glm::ivec2 coord) const;
-	//Draws chunks with the terrain shader after its frame uniforms are set
-	void DrawChunks(Renderer& renderer, const std::vector<Chunk*>& list, const TerrainRenderSettings& settings);
+	//Draws chunks with program after its frame uniforms are set
+	//@param depthOnly - program is depthShader: only the height maps are bound
+	void DrawChunks(Shader& program, const std::vector<Chunk*>& list, const TerrainRenderSettings& settings, bool depthOnly);
+	//Lowest and highest height of a generated chunk into its heightRange (height_range_compute.shader)
+	void UpdateHeightRange(Chunk& chunk);
 	//Existing chunk, or a new one with textures of a freed chunk if there is one
 	Chunk& Obtain(int level, glm::ivec2 coord);
 	void AllocateTextures(Chunk& chunk);
@@ -210,6 +215,9 @@ private:
 	GpuSurfacePass surfacePass;
 	FrameUniforms frameUniforms;
 	std::unique_ptr<Shader> shader;
+	//Shadow cascades: the terrain shader's vertex and tessellation control stages, a TES computing only the position, an empty FS
+	std::unique_ptr<Shader> depthShader;
+	std::unique_ptr<Shader> rangeShader;
 	//Bound as biome colors for chunks without them, e.g. right after biomes were turned on
 	std::unique_ptr<TextureClass> noBiomes;
 	//Patch grid of a level 0 chunk in its own coordinates, with skirts along the borders; Draw scales and moves it

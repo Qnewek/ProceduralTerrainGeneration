@@ -7,6 +7,7 @@
 #include "glm/glm.hpp"
 
 #include "FrameUniforms.h"
+#include "GpuBindings.h"
 #include "GpuSurfacePass.h"
 #include "Renderer.h"
 #include "VertexBufferLayout.h"
@@ -96,7 +97,7 @@ public:
 
 	//Layer textures are allocated once per map size; same-size updates only upload the new data
 	void SetLayer(Layer layer, const HeightField& map);
-	//Texture of a layer with the given size, for writing to it directly (GL_RGBA32F for BIOMES, GL_R32F otherwise).
+	//Texture of a layer with the given size, for writing to it directly (GpuHeightGenerator::colorFormat for BIOMES, GL_R32F otherwise).
 	//Marks the surface map of a height layer as out of date, so write the new contents before the next Draw
 	TextureClass& LayerTexture(Layer layer, int _width, int _height);
 	//LayerTexture of a height layer when only the heights in changed (x, y, width, height) will be written: the surface map is then updated
@@ -128,12 +129,14 @@ public:
 
 	//One map texel spans this many world units
 	static constexpr float worldUnitsPerTexel = 4.0f;
-	//Texture unit of the surface map of the drawn height layer; biome colors use unit 2 (Layer::BIOMES)
-	static constexpr int surfaceUnit = 3;
-	//Texture unit of the splat map (units 4 and 5 hold the material arrays, TerrainMaterials)
-	static constexpr int splatUnit = 6;
+	//Texture unit of the surface map of the drawn height layer; the layers use the units of their index (Layer)
+	static constexpr int surfaceUnit = binding::unit::surface;
+	//Texture unit of the splat map (the material arrays are on binding::unit::materialAlbedo / materialDetail, TerrainMaterials)
+	static constexpr int splatUnit = binding::unit::splat;
 	//Texture unit of the land cover classes (LAND_COVER display mode, usampler2D)
-	static constexpr int landCoverUnit = 7;
+	static constexpr int landCoverUnit = binding::unit::landCover;
+	static_assert(static_cast<int>(Layer::TERRAIN) == binding::unit::terrainHeight && static_cast<int>(Layer::OVERLAY) == binding::unit::overlayHeight
+		&& static_cast<int>(Layer::BIOMES) == binding::unit::biomeColors, "every layer is bound on the unit of its index");
 
 	//Land cover shown in the LAND_COVER display mode: GL_R8UI classes of the map size (nearest filtering) and the color of every class code;
 	//nullptr = none (the mode then shows grey). The texture must live until the next call
@@ -179,7 +182,7 @@ private:
 
 	GpuSurfacePass surfacePass;
 	FrameUniforms frameUniforms;
-	//Surface maps of TERRAIN and OVERLAY (GL_RGBA32F), indexed like the layers
+	//Surface maps of TERRAIN and OVERLAY (GpuSurfacePass::format), indexed like the layers
 	std::unique_ptr<TextureClass> surfaces[2];
 	bool surfaceOutdated[2] = { true, true };
 	//Heights changed since the surface map was last updated, when only a part was (width 0 = none); ignored while surfaceOutdated

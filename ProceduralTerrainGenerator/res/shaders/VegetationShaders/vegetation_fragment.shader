@@ -11,8 +11,8 @@ layout(location = 1) out vec4 NormalOut;
 #include "../common/frame.glsl"
 
 //Maps of the material (VegetationModels): RGB = albedo, A = alpha; RG = normal XY (OpenGL convention), B = roughness, A = ambient occlusion
-uniform sampler2D albedoMap;
-uniform sampler2D detailMap;
+layout(binding = UNIT_PLANT_ALBEDO) uniform sampler2D albedoMap;
+layout(binding = UNIT_PLANT_DETAIL) uniform sampler2D detailMap;
 uniform bool alphaTest;
 //Leaves and needles: light passing through from behind and softer shading
 uniform bool foliage;
@@ -25,6 +25,7 @@ uniform bool bake;
 #include "../common/fog.glsl"
 #include "../common/shadow.glsl"
 #include "../common/light.glsl"
+#include "../common/brdf.glsl"
 
 //Alpha of distant mip levels is averaged down, so thin leaves would vanish; raising it with the mip level keeps their coverage
 const float ALPHA_MIP_BOOST = 0.25;
@@ -99,10 +100,7 @@ void main()
         vec3 sunlight = light.diffuse * directLightTint() * sunShadow(FragPos, n, 0);
         result = (ambient * occlusion + sunlight * diff) * albedo.rgb;
         if (facing > 0.0) {
-            float smoothness = 1.0 - roughness;
-            float shininess = exp2(1.0 + 10.0 * smoothness);
-            vec3 h = normalize(light.direction + normalize(viewPos - FragPos));
-            result += sunlight * facing * specularStrength * smoothness * pow(max(dot(norm, h), 0.0), shininess);
+            result += sunlight * facing * (specularStrength * blinnPhongSpecular(norm, light.direction, normalize(viewPos - FragPos), roughness));
         }
     }
     result = applyFog(result, FragPos);

@@ -5,9 +5,10 @@
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
-layout(rgba32f, binding = 0) uniform writeonly image2D surfaceMap;
+layout(rgba16f, binding = 0) uniform writeonly image2D surfaceMap;	// GpuSurfacePass::format
 
-uniform sampler2D heightMap;
+#include "../common/bindings.glsl"
+layout(binding = UNIT_COMPUTE_SOURCE) uniform sampler2D heightMap;
 uniform float texelSize;	// distance between neighbouring texels in world units
 uniform ivec2 regionOrigin;	// the texels written: regionOrigin up to regionOrigin + regionSize (the whole map outside sculpting)
 uniform ivec2 regionSize;

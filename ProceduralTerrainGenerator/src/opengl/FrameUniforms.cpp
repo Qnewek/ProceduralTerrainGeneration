@@ -57,7 +57,7 @@ void FrameUniforms::Upload(const Block& block)
 		glNamedBufferStorage(buffer, sizeof(Block), nullptr, GL_DYNAMIC_STORAGE_BIT);
 	}
 	glNamedBufferSubData(buffer, 0, sizeof(Block), &block);
-	glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
+	glBindBufferBase(GL_UNIFORM_BUFFER, blockBinding, buffer);
 	//Keep a valid depth-compare sampler bound on shadowUnit when shadows are off (or during cascade depth passes)
 	if (block.shadowCascades == 0) {
 		if (!dummyShadow) {

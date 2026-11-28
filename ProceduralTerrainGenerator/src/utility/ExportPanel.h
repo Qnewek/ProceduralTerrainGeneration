@@ -80,7 +80,7 @@ public:
 	//Materials read from a splat map (GL_RGBA8 array, materials 4l..4l+3 in layer l); the texture must live until the export ends
 	//@param names - every material in the order of their ids
 	static MaterialSource SplatSource(const TextureClass& splat, std::vector<std::string> names);
-	//Biomes of a table (id = index); colors read from the BIOMES layer (GL_RGBA32F), which must live until the export ends
+	//Biomes of a table (id = index); colors read from the BIOMES layer (8 bits per channel), which must live until the export ends
 	static BiomeSource BiomeTableSource(const std::vector<biome::Biome>& table, std::function<BiomeMap()> readIds, const TextureClass& colors);
 
 	void ImGuiDraw(const Pack& pack);

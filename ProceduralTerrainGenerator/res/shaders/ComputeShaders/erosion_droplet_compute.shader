@@ -26,16 +26,18 @@ struct Droplet {
 	float alive;	// 0 once the droplet left the map
 };
 
-layout(std430, binding = 0) coherent buffer HeightBuffer {
+#include "../common/bindings.glsl"
+
+layout(std430, binding = SSBO_EROSION_HEIGHTS) coherent buffer HeightBuffer {
 	int heights[];
 };
 
-layout(std430, binding = 1) buffer DropletBuffer {
+layout(std430, binding = SSBO_DROPLETS) buffer DropletBuffer {
 	Droplet droplets[];
 };
 
 layout(r32f, binding = 0) uniform writeonly image2D target;
-uniform sampler2D source;
+layout(binding = UNIT_COMPUTE_SOURCE) uniform sampler2D source;
 
 uniform int stage;
 uniform ivec2 mapSize;
