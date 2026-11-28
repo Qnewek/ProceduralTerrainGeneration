@@ -66,8 +66,9 @@
     { "name": "linux-release", "configurePreset": "linux-release" }
   ],
   "testPresets": [
-    { "name": "x64-debug", "configurePreset": "x64-debug", "output": { "outputOnFailure": true } },
-    { "name": "x64-release", "configurePreset": "x64-release", "output": { "outputOnFailure": true } },
+    { "name": "x64-debug", "configurePreset": "x64-debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "gpu" } } },
+    { "name": "x64-release", "configurePreset": "x64-release", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "gpu" } } },
+    { "name": "x64-release-gpu", "displayName": "x64 Release GPU tools (needs OpenGL 4.5)", "configurePreset": "x64-release", "output": { "outputOnFailure": true }, "filter": { "include": { "label": "gpu" } } },
     { "name": "linux-debug-asan", "configurePreset": "linux-debug-asan", "output": { "outputOnFailure": true } },
     { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true } }
   ]

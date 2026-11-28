@@ -47,10 +47,10 @@ public:
 	//Adds the shadows of this frame to a block (nothing if there are none)
 	void Apply(FrameUniforms::Block& block) const;
 
-	//Section "Shadows" of the Display tab
-	void ImGuiDraw();
-
 private:
+	//Section "Shadows" of the Display tab (RenderPanels::ShadowSettings)
+	friend struct RenderPanels;
+
 	struct Cascade {
 		glm::mat4 viewProjection = glm::mat4(1.0f);
 		glm::mat4 view = glm::mat4(1.0f);

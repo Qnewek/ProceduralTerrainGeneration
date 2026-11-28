@@ -2,7 +2,7 @@
 
 #include <vector>
 
-#include "WorldConfig.h"
+#include "SplineConfig.h"
 
 //Values of a spline at count (>= 2) evenly spaced noise values from -1 to 1 (both included): straight segments, or with points.cubic
 //a smooth monotone cubic (PCHIP) that never leaves the range of the points, so points in [0, 1] give a curve in [0, 1].

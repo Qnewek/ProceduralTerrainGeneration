@@ -6,7 +6,6 @@
 #include <iostream>
 #include <unordered_set>
 
-#include "imgui.h"
 #include "glm/gtc/matrix_transform.hpp"
 
 #include "Camera.h"
@@ -836,43 +835,3 @@ size_t VegetationLayer::PlacedCount() const
 	return total;
 }
 
-void VegetationLayer::ImGuiDraw()
-{
-	ImGui::Checkbox("Show in the infinite world", &enabled);
-	ImGui::SetItemTooltip("Trees, shrubs and rocks on the ground near the camera, trees also far away; needs biomes (species are picked per biome)");
-	ImGui::SliderFloat("Density", &density, 0.0f, 3.0f);
-	ImGui::SetItemTooltip("Multiplies the chance of every species; a change places everything again");
-	ImGui::Checkbox("Plant shadows", &shadows);
-	ImGui::SetItemTooltip("Plants cast sun shadows (Display > Shadows); every cascade draws them again");
-	ImGuiViewSettings();
-	ImGui::Text("Placed: %zu on %zu chunks (last placement %.2f ms)", PlacedCount(), placed.size(), placementMs);
-}
-
-void VegetationLayer::ImGuiViewSettings()
-{
-	ImGui::SliderFloat("Detail distance", &detailScale, 0.25f, 5.0f, "%.2fx", ImGuiSliderFlags_Logarithmic);
-	ImGui::SetItemTooltip("Multiplies the distances below (LOD 1, LOD 2, impostors) of all layers; trees get full models up to %.0f m.\n"
-		"Full tree models have about 150k triangles each, so larger values cost GPU time quickly", ranges[0].lod1 * detailScale);
-	ImGui::Checkbox("Impostors", &impostors);
-	ImGui::SetItemTooltip("Distant trees as camera-facing pictures baked from 64 directions; off = LOD 2 meshes up to the range");
-	if (ImGui::TreeNode("Distances (m)")) {
-		for (int l = 0; l < vegetation::layerCount; l++) {
-			ImGui::PushID(l);
-			ImGui::TextUnformatted(vegetation::layerNames[l]);
-			LayerRange& r = ranges[l];
-			ImGui::DragFloat("LOD 1 from", &r.lod1, 1.0f, 1.0f, r.lod2);
-			ImGui::DragFloat("LOD 2 from", &r.lod2, 1.0f, r.lod1, r.impostor);
-			ImGui::DragFloat("Impostors from", &r.impostor, 1.0f, r.lod2, r.max);
-			ImGui::SetItemTooltip("Only models with impostors (trees); others keep LOD 2 up to the range");
-			ImGui::DragFloat("Range", &r.max, 2.0f, r.impostor, 10000.0f);
-			if (l == static_cast<int>(vegetation::Layer::TREES)) {
-				ImGui::SetItemTooltip("Beyond the chunks of full detail trees stand on coarser chunks; the render distance limits it too");
-			}
-			ImGui::PopID();
-		}
-		ImGui::TreePop();
-	}
-	ImGui::Text("Drawn: %d (LOD 0/1/2: %d / %d / %d, impostors %d)", drawnInstances, drawnPerLod[0], drawnPerLod[1], drawnPerLod[2],
-		drawnPerLod[impostorLod]);
-	ImGui::Text("Triangles: %.2f M", static_cast<double>(drawnTriangles) / 1e6);
-}

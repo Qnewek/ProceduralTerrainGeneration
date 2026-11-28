@@ -42,11 +42,14 @@ public:
 	//@param rivers - as in Draw; only over the map
 	void DrawMap(const TextureClass& heightMap, glm::vec2 corner, glm::vec2 size, glm::vec2 mapOrigin, Camera& camera, const LightSource& light,
 		const TerrainRenderSettings& settings, float waterLevel, glm::vec2 flatMin, glm::vec2 flatMax, const RiverMap* rivers = nullptr);
-	//Section "Water" of the Display tab
-	void ImGuiDraw();
 	bool ReloadShader();
+	//Frees the copies of the scene color and depth (viewport sized); the next Draw makes them again
+	void ReleaseSceneCopy();
 
 private:
+	//Section "Water" of the Display tab (RenderPanels::WaterSettings)
+	friend struct RenderPanels;
+
 	struct Quad {
 		const TextureClass* height = nullptr;
 		glm::vec2 corner = glm::vec2(0.0f);		//world XZ before modelScale

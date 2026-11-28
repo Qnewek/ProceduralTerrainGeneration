@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "WorldConfig.h"
+#include "TerrainConfig.h"
 
 //The NESTED terrain method (TerrainConfig::nested): height = a curve over continentalness C whose points are numbers or curves over
 //mountainousness M, whose points are numbers or curves over weirdness W. A curve is evaluated like SampleSpline evaluates SplinePoints

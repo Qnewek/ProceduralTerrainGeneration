@@ -9,7 +9,12 @@
 #include "glm/gtc/matrix_transform.hpp"
 #include "stb_image.h"
 
-#include "utilities.h"
+#include "MapImportSys.h"
+#include "NoiseBasedGenerationSys.h"
+#include "RenderPanels.h"
+#include "TerrainGenerationSys.h"
+#include "TerrainMaterials.h"
+#include "VegetationModels.h"
 
 #ifndef NDEBUG
 namespace {
@@ -45,11 +50,9 @@ namespace {
 }
 #endif
 
-TerrainGenApp::TerrainGenApp() : window(nullptr), windowWidth(0), windowHeight(0), deltaTime(0.0f), lastFrame(0.0),
-rightPanelWidth(400.0f),topPanelHeight(30.0f), bottomPanelHeight(280.0f), leftPanelWidth(400.0f),
-width(250), height(250), heightScale(256.0f),
-camera(1920, 1080, glm::vec3(0.0f, heightScale, 0.0f), 100.0f, 5000.0f), renderer(),
-currentMode(mode::NOISE_HEIGHTMAP)
+TerrainGenApp::TerrainGenApp() : deltaTime(0.0f), lastFrame(0.0), windowWidth(0), windowHeight(0),
+rightPanelWidth(400.0f), topPanelHeight(30.0f), bottomPanelHeight(280.0f), leftPanelWidth(400.0f), window(nullptr), renderer(),
+camera(1920, 1080, glm::vec3(0.0f, 256.0f, 0.0f), 100.0f, 5000.0f)
 {
 }
 
@@ -66,24 +69,18 @@ void TerrainGenApp::Shutdown()
 	if (window) {
 		glfwHideWindow(window);
 	}
-	if (terrainGenSys) {
-		terrainGenSys->SetVegetationModels(nullptr);
-		terrainGenSys->SetTerrainMaterials(nullptr);
-	}
-	if (mapImportSys) {
-		mapImportSys->SetVegetationModels(nullptr);
-		mapImportSys->SetTerrainMaterials(nullptr);
-	}
-	//Destroy all GL-owning objects before tearing down the OpenGL context
+	//Destroy all GL-owning objects before tearing down the OpenGL context; the modes first, they point at the shared services
 	editorCamera.Release();
-	mapImportSys.reset();
-	terrainGenSys.reset();
-	noiseGenSys.reset();
+	activeMode = nullptr;
+	mapImport = nullptr;
+	for (int i = static_cast<int>(modes.size()) - 1; i >= 0; i--) {
+		modes[i].reset();
+		modeReady[i] = false;
+	}
+	services.Release();
 	clouds.reset();
 	sky.reset();
 	metrics.reset();
-	materials.reset();
-	vegetation.reset();
 
 	if (imguiInitialized) {
 		ImGui_ImplOpenGL3_Shutdown();
@@ -181,49 +178,21 @@ bool TerrainGenApp::Initialize()
 	imguiInitialized = true;
 
     metrics = std::make_unique<FrameMetrics>();
-    //Without the list the TEXTURED mode has nothing to show, but the rest of the app works
-    materials = std::make_unique<TerrainMaterials>();
-    if (!materials->Initialize("res/textures/terrain_materials.json", "res/textures/terrain")) {
-        std::cout << "[ERROR] Terrain materials not loaded" << std::endl;
-    }
-    //Optional as well: without it there is no vegetation
-    vegetation = std::make_unique<VegetationModels>();
-    if (!vegetation->Initialize("res/vegetation")) {
-        std::cout << "[ERROR] Vegetation models not loaded" << std::endl;
-    }
+    services.Initialize();
 
     //Logic initialization
 	renderer.SetPatches(4);
 	camera.SetScreenSize(ViewportWidth(), ViewportHeight());
-	noiseGenSys = std::make_unique<NoiseBasedGenerationSys>();
-    if (!noiseGenSys->Initialize(width, height, heightScale)) {
-        std::cout << "[ERROR] Failed to initialize NoiseBasedGenerationSys" << std::endl;
-        Shutdown();
-        return false;
-    }
-	//TerrainGen builds continents thousands of texels wide, so its mountains need a larger scale than one small map
-	terrainGenSys = std::make_unique<TerrainGenerationSys>();
-	if (!terrainGenSys->Initialize(width, height, worldHeightScale)) {
-		std::cout << "[ERROR] Failed to initialize TerrainGenerationSys" << std::endl;
+	modes[0] = std::make_unique<NoiseBasedGenerationSys>();
+	modes[1] = std::make_unique<TerrainGenerationSys>();
+	auto mapImportMode = std::make_unique<MapImportSys>();
+	mapImport = mapImportMode.get();
+	modes[mapImportIndex] = std::move(mapImportMode);
+	//Imported map works in every mode (maps sent to it, the question about unsaved changes), the start mode is Noise heightmap
+	if (!EnsureReady(mapImportIndex) || !Activate(0)) {
 		Shutdown();
 		return false;
 	}
-	std::vector<std::string> materialNames;
-	for (const TerrainMaterial& m : materials->GetMaterials()) {
-		materialNames.push_back(m.name);
-	}
-	terrainGenSys->SetMaterialNames(materialNames);
-	terrainGenSys->SetVegetationModels(vegetation.get());
-	terrainGenSys->SetTerrainMaterials(materials.get());
-	mapImportSys = std::make_unique<MapImportSys>();
-	if (!mapImportSys->Initialize(width, height, heightScale)) {
-		std::cout << "[ERROR] Failed to initialize MapImportSys" << std::endl;
-		Shutdown();
-		return false;
-	}
-	mapImportSys->SetMaterialNames(std::move(materialNames));
-	mapImportSys->SetVegetationModels(vegetation.get());
-	mapImportSys->SetTerrainMaterials(materials.get());
 	sky = std::make_unique<Sky>();
 	clouds = std::make_unique<Clouds>();
     if (!sky->Initialize() || !clouds->Initialize()) {
@@ -242,14 +211,14 @@ void TerrainGenApp::Start()
     {
         glfwPollEvents();
         //Closing the window with an unsaved project asks first; restore if closed while minimized so the modal is visible
-        if (glfwWindowShouldClose(window) && mapImportSys->HasUnsavedChanges()) {
+        if (glfwWindowShouldClose(window) && mapImport->HasUnsavedChanges()) {
             glfwSetWindowShouldClose(window, GLFW_FALSE);
-            mapImportSys->RequestQuit();
+            mapImport->RequestQuit();
             if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
                 glfwRestoreWindow(window);
             }
         }
-        if (mapImportSys->TakeQuit()) {
+        if (mapImport->TakeQuit()) {
             glfwSetWindowShouldClose(window, GLFW_TRUE);
             continue;
         }
@@ -267,25 +236,28 @@ void TerrainGenApp::Start()
         UpdateWindowSize();
         camera.SetScreenSize(ViewportWidth(), ViewportHeight());
 
-        editorCamera.Update(window, camera, ViewportRect(), FlatViewZoom());
-        camera.SteerCamera(window, deltaTime, true);
+        editorCamera.Update(window, camera, ViewportRect(), activeMode->FlatViewZoom());
+        //Keys typed into an ImGui text field must not steer the camera
+        camera.SteerCamera(window, deltaTime, true, ImGui::GetIO().WantTextInput);
 
         bool reloadKeyDown = glfwGetKey(window, GLFW_KEY_F5) == GLFW_PRESS;
         if (reloadKeyDown && !reloadKeyWasDown) {
             ReloadShaders();
         }
         reloadKeyWasDown = reloadKeyDown;
-        vegetation->Update();
+        services.Vegetation()->Update();
 
-        //Install finished background generation and start the pending one (only for the active mode)
-        if (currentMode == mode::NOISE_HEIGHTMAP) {
-            noiseGenSys->Update(camera);
+        //The active mode installs finished background generation and starts the pending one; the others only finish what has to
+        //finish (a project save started before leaving the mode or before closing the window)
+        RenderContext context = Context();
+        for (size_t i = 0; i < modes.size(); i++) {
+            if (modes[i].get() == activeMode) {
+                activeMode->Update(context);
+            }
+            else if (modeReady[i]) {
+                modes[i]->BackgroundUpdate(context);
+            }
         }
-        else if (currentMode == mode::TERRAIN_GEN) {
-            terrainGenSys->Update(camera);
-        }
-        //Every frame: a project save started before leaving the mode (or before closing the window) has to finish
-        mapImportSys->Update(camera, currentMode == mode::MAP_IMPORT, deltaTime);
         //The sky and the light colors of this frame, read by every lit shader (also in the 2D map)
         light.Update(deltaTime);
         sky->Update(camera, light);
@@ -296,18 +268,13 @@ void TerrainGenApp::Start()
         ImGuiRender();
         //"Send map" pressed in a Saving tab this frame: the map opens in the Imported map mode once it is installed (with unsaved
         //changes after the question, drawn in every mode; Cancel leaves the user where they were)
-        std::optional<mapproject::Project> sent = noiseGenSys->TakeSentMap();
-        if (!sent) {
-            sent = terrainGenSys->TakeSentMap();
+        if (std::optional<mapproject::Project> sent = activeMode->TakeSentMap()) {
+            mapImport->Receive(std::move(*sent));
         }
-        if (sent) {
-            mapImportSys->Receive(std::move(*sent));
+        if (mapImport->TakeReceived()) {
+            Activate(mapImportIndex);
         }
-        if (mapImportSys->TakeReceived()) {
-            currentMode = mode::MAP_IMPORT;
-        }
-        const bool holeInView = (currentMode == mode::NOISE_HEIGHTMAP && noiseGenSys->HoleInView()) || (currentMode == mode::TERRAIN_GEN && terrainGenSys->HoleInView());
-        metrics->EndFrame(frameSeconds * 1000.0, (glfwGetTime() - currentFrame) * 1000.0, camera.GetPosition(), holeInView);
+        metrics->EndFrame(frameSeconds * 1000.0, (glfwGetTime() - currentFrame) * 1000.0, camera.GetPosition(), activeMode->HoleInView());
 
         glfwSwapBuffers(window);
     }
@@ -334,21 +301,14 @@ void TerrainGenApp::Draw()
     renderer.Clear(glm::vec3(0.0f, 0.0f, 0.0f));
 
     metrics->BeginScene();
-    materials->Bind();
-    if (!FlatView()) {
+    services.Materials()->Bind();
+    const bool flat = activeMode->FlatView();
+    if (!flat) {
         sky->Draw(camera, light, clouds->RenderSky(camera, light));
     }
-    if (currentMode == mode::NOISE_HEIGHTMAP)
-    {
-        noiseGenSys->Draw(renderer, camera, light);
-    }
-    else if (currentMode == mode::TERRAIN_GEN) {
-		terrainGenSys->Draw(renderer, camera, light);
-    }
-    else if (currentMode == mode::MAP_IMPORT) {
-        mapImportSys->Draw(renderer, camera, light);
-    }
-    if (!FlatView()) {
+    RenderContext context = Context();
+    activeMode->Draw(context);
+    if (!flat) {
         clouds->DrawOver(camera, light);
     }
     metrics->EndScene();
@@ -358,32 +318,44 @@ void TerrainGenApp::Draw()
 
 void TerrainGenApp::ReloadShaders()
 {
-    noiseGenSys->ReloadShaders();
-    terrainGenSys->ReloadShaders();
-    mapImportSys->ReloadShaders();
+    for (size_t i = 0; i < modes.size(); i++) {
+        if (modeReady[i]) {
+            modes[i]->ReloadShaders();
+        }
+    }
+    services.ReloadShaders();
     sky->ReloadShader();
     clouds->ReloadShader();
-    vegetation->ReloadShader();
 }
 
-bool TerrainGenApp::FlatView() const
+bool TerrainGenApp::EnsureReady(int mode)
 {
-    switch (currentMode) {
-    case mode::NOISE_HEIGHTMAP: return noiseGenSys->FlatView();
-    case mode::TERRAIN_GEN: return terrainGenSys->FlatView();
-    case mode::MAP_IMPORT: return mapImportSys->FlatView();
+    if (modeReady[mode]) {
+        return true;
     }
-    return false;
+    if (!modes[mode]->Initialize(services)) {
+        std::cout << "[ERROR] Failed to initialize the mode " << modes[mode]->Name() << std::endl;
+        return false;
+    }
+    modeReady[mode] = true;
+    return true;
 }
 
-cameramath::FlatZoom* TerrainGenApp::FlatViewZoom()
+bool TerrainGenApp::Activate(int mode)
 {
-    switch (currentMode) {
-    case mode::NOISE_HEIGHTMAP: return noiseGenSys->FlatViewZoom();
-    case mode::TERRAIN_GEN: return terrainGenSys->FlatViewZoom();
-    case mode::MAP_IMPORT: return mapImportSys->FlatViewZoom();
+    ITerrainMode* next = modes[mode].get();
+    if (next == activeMode) {
+        return true;
     }
-    return nullptr;
+    if (!EnsureReady(mode)) {
+        return false;
+    }
+    if (activeMode) {
+        activeMode->OnDeactivate();
+    }
+    activeMode = next;
+    activeMode->OnActivate(camera);
+    return true;
 }
 
 void TerrainGenApp::ImGuiRender()
@@ -391,7 +363,7 @@ void TerrainGenApp::ImGuiRender()
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
-    editorCamera.ImGuiWheel(window, camera, ViewportRect(), FlatViewZoom());
+    editorCamera.ImGuiWheel(window, camera, ViewportRect(), activeMode->FlatViewZoom());
 
     //Left panel
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
@@ -401,40 +373,16 @@ void TerrainGenApp::ImGuiRender()
     leftPanelWidth = ImGui::GetWindowWidth() <= windowWidth / 2 ? ImGui::GetWindowWidth() : windowWidth / 2;
     //Shared tabs first, so they keep their place when the mode changes
     std::vector<PanelTabs::Tab> viewTabs = {
-        { "Display", [this] {
-            if (currentMode == mode::NOISE_HEIGHTMAP) {
-                noiseGenSys->ImGuiDisplay();
-            }
-            else if (currentMode == mode::TERRAIN_GEN) {
-                terrainGenSys->ImGuiDisplay();
-            }
-            else {
-                mapImportSys->ImGuiDisplay();
-            }
-        } },
-        { "Camera", [this] { camera.ImGuiDraw(); editorCamera.ImGuiDraw(); } },
-        { "Sun & sky", [this] { light.ImGuiDraw(); } },
-        { "Materials", [this] { materials->ImGuiDraw(); } },
-        { "Vegetation", [this] {
-            if (currentMode == mode::TERRAIN_GEN) {
-                ImGui::SeparatorText("Placement");
-                terrainGenSys->ImGuiVegetation();
-                ImGui::SeparatorText("Models");
-            }
-            vegetation->ImGuiDraw(light);
-        } },
+        { "Display", [this] { activeMode->ImGuiDisplay(); } },
+        { "Camera", [this] { RenderPanels::CameraSettings(camera); editorCamera.ImGuiDraw(); } },
+        { "Sun & sky", [this] { RenderPanels::LightSettings(light); } },
+        { "Materials", [this] { RenderPanels::MaterialSettings(*services.Materials()); } },
+        { "Vegetation", [this] { activeMode->ImGuiVegetation(); RenderPanels::VegetationModelList(*services.Vegetation(), light); } },
     };
-    if (currentMode == mode::NOISE_HEIGHTMAP) {
-        viewTabs.push_back({ "Presets", [this] { noiseGenSys->ImGuiPresets(camera); } });
-        viewTabs.push_back({ "Saving", [this] { noiseGenSys->ImGuiSaving(); } });
+    if (activeMode->HasPresets()) {
+        viewTabs.push_back({ "Presets", [this] { activeMode->ImGuiPresets(camera); } });
     }
-    else if (currentMode == mode::TERRAIN_GEN) {
-        viewTabs.push_back({ "Presets", [this] { terrainGenSys->ImGuiPresets(camera); } });
-        viewTabs.push_back({ "Saving", [this] { terrainGenSys->ImGuiSaving(); } });
-    }
-    else if (currentMode == mode::MAP_IMPORT) {
-        viewTabs.push_back({ "Saving", [this] { mapImportSys->ImGuiSaving(); } });
-    }
+    viewTabs.push_back({ "Saving", [this] { activeMode->ImGuiSaving(); } });
     viewTabs.push_back({ "About", [] {
         ImGui::TextWrapped("Hi Dear User!\n"
             "I am more than happy to be able to introduce my Procedural Generation App to you.\n"
@@ -451,15 +399,7 @@ void TerrainGenApp::ImGuiRender()
     ImGui::Begin("Generation", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     rightPanelWidth = ImGui::GetWindowWidth() <= windowWidth/2 ? ImGui::GetWindowWidth() : windowWidth/2;
 
-    if (currentMode == mode::NOISE_HEIGHTMAP) {
-        noiseGenSys->ImGuiRightPanel();
-    }
-    else if(currentMode == mode::TERRAIN_GEN) {
-		terrainGenSys->ImGuiRightPanel();
-	}
-    else if (currentMode == mode::MAP_IMPORT) {
-        mapImportSys->ImGuiRightPanel();
-    }
+    activeMode->ImGuiRightPanel();
     ImGui::End();
 
 	//Top panel
@@ -468,21 +408,12 @@ void TerrainGenApp::ImGuiRender()
 	ImGui::Begin("Mode", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoTitleBar);
 	ImGui::Text("Mode: ");
     ImGui::SameLine();
-    if (ImGui::Button("Noise heightmap"))
-    {
-		currentMode = mode::NOISE_HEIGHTMAP;
+    for (size_t i = 0; i < modes.size(); i++) {
+        if (ImGui::Button(modes[i]->Name())) {
+            Activate(static_cast<int>(i));
+        }
+        ImGui::SameLine();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("TerrainGen"))
-    {
-        currentMode = mode::TERRAIN_GEN;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Imported map"))
-    {
-        currentMode = mode::MAP_IMPORT;
-    }
-    ImGui::SameLine();
     if (ImGui::Button("Reload shaders (F5)"))
     {
         ReloadShaders();
@@ -498,29 +429,16 @@ void TerrainGenApp::ImGuiRender()
     }
     metrics->ImGuiOutput();
 
-    camera.ImGuiOutPut();
-    if (currentMode == mode::NOISE_HEIGHTMAP) {
-        noiseGenSys->ImGuiOutput();
-    }
-    else if (currentMode == mode::TERRAIN_GEN) {
-		terrainGenSys->ImGuiOutput(camera.GetPosition());
-    }
-    else if (currentMode == mode::MAP_IMPORT) {
-        mapImportSys->ImGuiOutput();
-    }
+    RenderPanels::CameraOutput(camera);
+    activeMode->ImGuiOutput(camera);
     bottomPanelHeight = ImGui::GetWindowHeight() <= windowHeight / 3 ? ImGui::GetWindowHeight() : windowHeight / 3;
 
     ImGui::End();
 
     //Names of the maps shown side by side, over the scene drawn this frame
-    if (currentMode == mode::NOISE_HEIGHTMAP) {
-        noiseGenSys->ImGuiMapLabels();
-    }
-    else if (currentMode == mode::TERRAIN_GEN) {
-        terrainGenSys->ImGuiMapLabels();
-    }
+    activeMode->ImGuiMapLabels();
     //In every mode: closing the window asks about an unsaved project too
-    mapImportSys->ImGuiModals();
+    mapImport->ImGuiModals();
 
     ImGui::Render();
     metrics->BeginUi();

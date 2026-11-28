@@ -8,7 +8,7 @@
 #include "GpuQuery.h"
 #include "Shader.h"
 #include "TextureClass.h"
-#include "WorldConfig.h"
+#include "ErosionConfig.h"
 
 //Hydraulic erosion of a height map in compute shaders, by the method chosen in ErosionConfig. Only for the thread owning the GL context.
 //Droplets: particle hydraulic erosion, erosion_droplet_compute.shader.
@@ -24,6 +24,8 @@ public:
 	//@return false if a shader could not be built
 	bool Initialize();
 	void ReloadShaders();
+	//Frees the height buffer of the droplets, sized for the largest map eroded so far (256 MB at 8192^2); the next Erode makes it again
+	void ReleaseBuffers();
 
 	//Erodes source into target; the result can be sampled or read back right after the call
 	//@param source - GL_R32F map to start from; may be target itself, so that erosion accumulates

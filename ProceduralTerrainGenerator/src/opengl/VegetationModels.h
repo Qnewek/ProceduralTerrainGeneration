@@ -119,8 +119,8 @@ public:
 	std::vector<unsigned char> ImpostorAtlas(int model, int variant) const;
 	static int ImpostorSize() { return impostorFrames * impostorCell; }
 
-	//"Vegetation" tab: list of models and their levels of detail, preview of the selected model
-	void ImGuiDraw(const LightSource& light);
+	//Name of a loading state shown to the user
+	static const char* StateName(State state);
 
 	//Picture of a ready model from the preview camera, PreviewSize() pixels square, RGBA rows from the bottom up
 	//@param yaw, pitch - direction of the camera around the model in radians
@@ -128,8 +128,38 @@ public:
 	static int PreviewSize();
 
 private:
+	//The "Vegetation" tab (RenderPanels::VegetationModelList) drives the preview and its settings
+	friend struct RenderPanels;
+
 	struct Loaded;
-	struct Preview;
+	//Preview of the tab: what is selected and how it is turned, and the framebuffer it is rendered into
+	struct Preview {
+		GLuint framebuffer = 0, color = 0, depth = 0, instances = 0;
+		int selected = 0;
+		int variant = 0;
+		int lod = 0;
+		float yaw = 0.6f;
+		float pitch = 0.25f;
+		bool autoRotate = true;
+		bool wireframe = false;
+		double lastTime = 0.0;
+		int renderedModel = -1;
+		int renderedVariant = -1;
+		int renderedLod = -1;
+		float renderedYaw = 0.0f;
+		float renderedPitch = 0.0f;
+		float renderedNormalStrength = -1.0f;
+		float renderedSpecularStrength = -1.0f;
+		glm::vec3 renderedLightDir = glm::vec3(0.0f);
+		bool renderedWireframe = false;
+		bool renderedReady = false;
+		bool valid = false;
+
+		Preview() = default;
+		Preview(const Preview&) = delete;
+		Preview& operator=(const Preview&) = delete;
+		~Preview();
+	};
 	struct BakeJob {
 		size_t modelIndex = 0;
 		GLuint albedo = 0, normal = 0;
@@ -144,7 +174,8 @@ private:
 	void EnqueueImpostorBake(size_t index);
 	void StepImpostorBaking(int maxViews = impostorViewsPerFrame);
 	//Preview of the tab: turns the camera and renders the selected model
-	void DrawPreview(const LightSource& light);
+	//@param now - time in seconds (the automatic rotation follows it)
+	void DrawPreview(const LightSource& light, double now);
 	//Renders a model into the preview framebuffer
 	void RenderPreview(int model, int variant, int lod, float yaw, float pitch, bool wireframe, const LightSource& light);
 

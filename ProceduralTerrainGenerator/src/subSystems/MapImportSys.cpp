@@ -1,7 +1,6 @@
 #include "MapImportSys.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -12,49 +11,39 @@
 
 #include "imgui.h"
 
-#include "DemTools.h"
+#include "AppServices.h"
 #include "FileDialog.h"
+#include "PathUtf8.h"
 #include "Preset.h"
+#include "RenderPanels.h"
 #include "TerrainMaterials.h"
 
-//What the lowest and the highest sample of a file without units (PNG, R16) mean, in the order shown in the UI.
-//Files do not store this; a map exported by this app needs the range of the mode it came from. The last entry, "Custom (metres)", is not in the table
-static const heightmap::ValueRange valueRanges[] = { heightmap::terrainRange, heightmap::noiseRange };
-//Metres of height 1 in the mode each range comes from (TerrainGen shows height 1 as 1024 world units = 256 m, Noise heightmap as 256 = 64 m)
-static const float rangeMetresPerUnit[] = { 256.0f, 64.0f };
-static const char* valueRangeNames = "[0, 1] (TerrainGen export)\0[-1, 1] (Noise heightmap export)\0Custom (metres)\0";
-static constexpr int customRange = 2;
-static constexpr int downsampleChoices = 4;		//1, 2, 4, 8
-
-static std::string FileNameOf(const std::filesystem::path& path)
+bool MapImportSys::Initialize(AppServices& _services)
 {
-	const std::u8string text = path.filename().u8string();
-	return std::string(text.begin(), text.end());
-}
-
-bool MapImportSys::Initialize(int _width, int _height, float _heightScale)
-{
-	renderSettings.heightScale = _heightScale;
+	services = &_services;
+	renderSettings.heightScale = startHeightScale;
 	//Nothing is drawn until a map is loaded, the view only needs a valid starting size
-	if (!view.Initialize(_width, _height)) {
+	if (!view.Initialize(startSize, startSize)) {
 		return false;
 	}
-	if (!erosion.Initialize()) {
-		std::cout << "[ERROR] MapImportSys: erosion shaders could not be built\n";
+	erosion = services->Erosion();
+	water = services->Water();
+	if (!erosion || !services->Generator() || !water) {
 		return false;
 	}
-	if (!sculptor.Initialize()) {
-		std::cout << "[ERROR] MapImportSys: the sculpt shader could not be built\n";
+	if (!brushes.Initialize()) {
 		return false;
 	}
-	if (!biomeGenerator.Initialize()) {
-		std::cout << "[ERROR] MapImportSys: the biome shaders could not be built\n";
-		return false;
-	}
-	//Terrain modifiers change generated terrain only
-	biomeEditor.ShowTerrainModifiers(false);
+	biomes.Initialize(services->Generator(), services->MaterialNames(), services->Vegetation());
+	vegetation.SetModels(services->Vegetation());
+	terrainMaterials = services->Materials();
 	std::cout << "[LOG] MapImportSys initialized\n";
 	return true;
+}
+
+void MapImportSys::OnDeactivate()
+{
+	services->ReleaseCaches();
 }
 
 void MapImportSys::Update(Camera& camera, bool active, float deltaTime)
@@ -71,14 +60,49 @@ void MapImportSys::Update(Camera& camera, bool active, float deltaTime)
 	if (std::optional<EditResult> result = editJob.TryTake()) {
 		FinishEdit(*result);
 	}
-	UpdateSculpt(camera, active, deltaTime);
+	//Taken every frame, so an Esc or click with another brush does not fire later
+	const bool cancel = brushes.TakeCancel();
+	const bool pressed = brushes.TakePress();
+	if ((brushes.IsActive(MapBrushController::ActiveBrush::PLANT) || vegetation.StrokeActive())
+		&& !brushes.SculptStrokeActive() && !biomes.PaintStrokeActive()) {
+		vegetation.UpdateBrush(pressed, brushes.Held(), brushes.Invert(), brushes.HoverTexel(),
+			brushes.IsActive(MapBrushController::ActiveBrush::PLANT), active, Busy(), camera, map, pixelMetres.x, seaLevelMetres,
+			[this](mapedit::Step step) { PushHistory(std::move(step)); },
+			[this] { session.MarkDirty(); });
+	}
+	else if ((brushes.IsActive(MapBrushController::ActiveBrush::BIOME) || biomes.PaintStrokeActive())
+		&& !brushes.SculptStrokeActive()) {
+		const MapBiomesPipeline::PaintInput in{
+			pressed, brushes.Held(), brushes.Invert(), brushes.HoverTexel(),
+			brushes.IsActive(MapBrushController::ActiveBrush::BIOME), active, Busy(), deltaTime
+		};
+		if (biomes.UpdatePaint(in, camera, session.MapVersion(), map, pixelMetres, metresPerUnit, seaLevelMetres, view,
+			[this](mapedit::Step step) { PushHistory(std::move(step)); },
+			[this] { session.MarkDirty(); })) {
+			vegetation.OnDependenciesChanged();
+		}
+	}
+	else {
+		brushes.UpdateSculpt(pressed, cancel, camera, active, Busy(), deltaTime, map, mapMin, mapMax, metresPerUnit, view,
+			[this](HeightField&& metres, const std::string& label) {
+				ApplyEdit(std::move(metres), seaLevelMetres, { label, WorkingMetres(), seaLevelMetres });
+			},
+			[this](const std::string& text, bool isError) { SetEditStatus(text, isError); });
+	}
 	if (erodeRequested) {
 		erodeRequested = false;
 		Erode();
 	}
-	UpdateRivers();
-	UpdateBiomes();
-	UpdatePlants();
+	if (hydrology.Update(session.MapVersion(), !map.Empty(), [this] { return WorkingMetres(); }, pixelMetres.x, seaLevelMetres, metresPerUnit)) {
+		//Nothing stands in the new water
+		vegetation.OnDependenciesChanged();
+	}
+	if (biomes.Update(session.MapVersion(), map, [this] { return WorkingMetres(); }, pixelMetres, metresPerUnit, seaLevelMetres, georeference,
+		brushes.SculptStrokeActive(), view)) {
+		vegetation.OnDependenciesChanged();
+	}
+	vegetation.Update(map, pixelMetres.x, metresPerUnit, seaLevelMetres, session.MapVersion(), Busy(), biomes.On(), biomes.Pending(),
+		biomes.BiomeIds(), biomes.BiomeIdsVersion(), biomes.Settings(), hydrology.On(), hydrology.Current(), hydrology.Network(), view);
 	//Meshes of an export are written in the background; the Saving tab may be closed
 	exporter.Update();
 	if (lookDown && active && !map.Empty()) {
@@ -106,36 +130,13 @@ float MapImportSys::ToUnits(HeightField& working, HeightField& original)
 void MapImportSys::InstallMap(HeightField units, float _metresPerUnit, glm::dvec2 _pixelMetres)
 {
 	//The network of the previous map would be drawn over the new one until its own is computed
-	riverNetwork.reset();
-	riverMap.Clear();
+	hydrology.Reset();
 	erodeRequested = false;
 	//Busy() keeps a new map away while a stroke runs; if one came anyway, its heights belong to the old map
-	stroke.reset();
-	paintStroke.reset();
-	hoverTexel.reset();
-	//A depth read of the previous map would place the next press there
-	depthRead.Cancel();
-	lastPick.reset();
-	brushOutline.clear();
+	brushes.Reset();
 	ShowUnits(std::move(units), _metresPerUnit, _pixelMetres);
-	//Painted biomes belong to the previous map (a project or a reload puts its own back after this)
-	UsePaint(biomepaint::Layer());
-	//So does the class map of the land cover: computed again for this one (a running computation is dropped)
-	classTexture.reset();
-	landCoverFiles.clear();
-	classCounts.fill(0);
-	landCoverMapId++;
-	landCoverStale = true;
-	//So do the plants: none until this map has its own
-	vegetation.ClearExtraInstances();
-	plantCount = 0;
-	plantKept = vegexport::Kept::ALL;
-	PlantsChanged();
-	//And the plants put by hand (a project puts its own back after this)
-	plantStroke.reset();
-	placedPlants = placedplants::Layer();
-	placedLayer.ClearExtraInstances();
-	placedUploadStale = true;
+	biomes.OnNewMap();
+	vegetation.OnNewMap();
 	history.Clear();
 	historyNote.clear();
 	editStatus.clear();
@@ -153,31 +154,18 @@ void MapImportSys::ShowUnits(HeightField units, float _metresPerUnit, glm::dvec2
 	//Height 1 = metresPerUnit metres; a texel = worldUnitsPerTexel world units = pixelMetres metres
 	trueHeightScale = static_cast<float>(metresPerUnit * TerrainView::worldUnitsPerTexel / pixelMetres.x);
 	renderSettings.heightScale = trueHeightScale;
-	//Plants in the true size of a pixel: it is drawn worldUnitsPerTexel wide
-	vegetation.SetUnitsPerMetre(static_cast<float>(TerrainView::worldUnitsPerTexel / pixelMetres.x));
-	placedLayer.SetUnitsPerMetre(vegetation.GetUnitsPerMetre());
-	PlantsChanged();
-	//The placed plants stand on the new heights
-	placedUploadStale = true;
+	vegetation.OnMapShown(pixelMetres.x);
 
 	view.Resize(map.GetWidth(), map.GetHeight());
 	view.SetLayer(TerrainView::Layer::TERRAIN, map);
-	mapVersion++;
-	//The water of the network shown until the new one comes keeps its metres in the new map units. The map is already replaced here:
-	//nothing after that may throw (an edit would report failure for a map it changed), so no water until the new network comes
-	if (riverNetwork) {
-		try {
-			UploadRiverWater();
-		}
-		catch (const std::bad_alloc&) {
-			riverMap.Clear();
-		}
-	}
+	session.NewMapVersion();
+	//The water of the network shown until the new one comes keeps its metres in the new map units
+	hydrology.ReuploadWater(metresPerUnit);
 }
 
 std::string MapImportSys::ProjectName() const
 {
-	return projectPath.empty() ? std::string("Untitled") : FileNameOf(projectPath);
+	return session.Name();
 }
 
 void MapImportSys::SetProjectStatus(const std::string& text, bool isError)
@@ -188,11 +176,11 @@ void MapImportSys::SetProjectStatus(const std::string& text, bool isError)
 
 void MapImportSys::SaveProject()
 {
-	if (projectPath.empty()) {
+	if (session.Path().empty()) {
 		SaveProjectAs();
 	}
 	else {
-		StartSaving(projectPath);
+		StartSaving(session.Path());
 	}
 }
 
@@ -205,15 +193,15 @@ void MapImportSys::SaveProjectAs()
 		SetProjectStatus("Wait for the current save or load to finish", true);
 		return;
 	}
+	const std::filesystem::path& projectPath = session.Path();
 	if (projectPath.empty()) {
 		//The dialog ignores a folder that does not exist yet and opens anywhere; the project list reads this folder
 		std::error_code ec;
 		std::filesystem::create_directories(ProjectFolder(), ec);
 	}
 	std::string dialogError;
-	const std::u8string stem = projectPath.stem().u8string();
 	const std::optional<std::filesystem::path> file = SaveFileDialog(L"Terrain project (*.ptgmap)\0*.ptgmap\0", L"ptgmap",
-		projectPath.empty() ? ProjectFolder() : projectPath.parent_path(), projectPath.empty() ? suggestedName : std::string(stem.begin(), stem.end()), dialogError);
+		projectPath.empty() ? ProjectFolder() : projectPath.parent_path(), session.SuggestedName(), dialogError);
 	if (!file) {
 		if (!dialogError.empty()) {
 			SetProjectStatus(dialogError, true);
@@ -241,16 +229,16 @@ void MapImportSys::StartSaving(const std::filesystem::path& path)
 		project.source = projectSource;
 		project.generation = projectGeneration;
 		project.verticalExaggeration = renderSettings.heightScale / trueHeightScale;
-		project.rivers = preset::RiversJson(riverConfig);
-		project.biomes = mapbiomes::ToJson(biomeSettings, path.parent_path());
-		if (!biomePaint.texels.empty()) {
-			project.paint = biomePaint;
+		project.rivers = preset::RiversJson(hydrology.Config());
+		project.biomes = mapbiomes::ToJson(biomes.Settings(), path.parent_path());
+		if (!biomes.Paint().texels.empty()) {
+			project.paint = biomes.Paint();
 		}
 		project.georeference = georeference;
-		project.vegetation = plantSettings;
-		project.placedPlants = placedPlants;
+		project.vegetation = vegetation.Settings();
+		project.placedPlants = vegetation.Placed();
 		const float unit = metresPerUnit;
-		const uint64_t version = mapVersion;
+		const uint64_t version = session.MapVersion();
 		saveJob.Start([project = std::move(project), path, unit, version](const auto& cancel) mutable {
 			SaveResult result;
 			result.path = path;
@@ -280,78 +268,62 @@ void MapImportSys::StartSaving(const std::filesystem::path& path)
 			result.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 			return result;
 		});
-		SetProjectStatus("Saving " + FileNameOf(path) + "...", false);
+		SetProjectStatus("Saving " + platform::FileNameUtf8(path) + "...", false);
 	}
 	catch (const std::bad_alloc&) {
-		SetProjectStatus("Could not save " + FileNameOf(path) + ": not enough memory", true);
-		afterSave.reset();
+		SetProjectStatus("Could not save " + platform::FileNameUtf8(path) + ": not enough memory", true);
+		session.SaveNotStarted("");
 	}
 	catch (const std::exception& e) {
-		SetProjectStatus("Could not save " + FileNameOf(path) + ": " + e.what(), true);
-		afterSave.reset();
+		SetProjectStatus("Could not save " + platform::FileNameUtf8(path) + ": " + e.what(), true);
+		session.SaveNotStarted("");
 	}
 }
 
 void MapImportSys::FinishSaving(SaveResult& result)
 {
 	if (!result.ok) {
-		//The project keeps its changes and its previous file
-		SetProjectStatus("Could not save " + FileNameOf(result.path) + ": " + result.error, true);
-		//What the save was for does not happen (it would lose the changes): the question comes back with the reason, in any mode
-		if (afterSave) {
-			pending = std::move(afterSave);
-			afterSave.reset();
-			questionError = projectStatus;
-			openQuestion = true;
-		}
+		//The project keeps its changes and its previous file; what the save was for does not happen (it would lose the changes):
+		//the question comes back with the reason, in any mode
+		SetProjectStatus("Could not save " + platform::FileNameUtf8(result.path) + ": " + result.error, true);
+		session.SaveFinished(false, result.path, result.version, projectStatus);
 		return;
 	}
 	char text[128];
 	std::snprintf(text, sizeof(text), " (%.1f MB in %.0f ms)", static_cast<double>(result.bytes) / (1024.0 * 1024.0), result.ms);
-	SetProjectStatus("Saved " + FileNameOf(result.path) + text, false);
-	std::cout << "[LOG] Project saved: " << FileNameOf(result.path) << text << "\n";
+	SetProjectStatus("Saved " + platform::FileNameUtf8(result.path) + text, false);
+	std::cout << "[LOG] Project saved: " << platform::FileNameUtf8(result.path) << text << "\n";
 	projectsListed = false;
 	//Another map shown during the save is a different project, still not saved
-	if (result.version == mapVersion) {
-		projectPath = result.path;
-		const std::u8string stem = projectPath.stem().u8string();
-		suggestedName = std::string(stem.begin(), stem.end());
-		dirty = false;
-	}
-	if (afterSave) {
-		PendingAction action = std::move(*afterSave);
-		afterSave.reset();
-		Request(std::move(action));
+	if (std::optional<PendingAction> action = session.SaveFinished(true, result.path, result.version, projectStatus)) {
+		Request(std::move(*action));
 	}
 }
 
 void MapImportSys::Request(PendingAction action)
 {
-	if (!HasUnsavedChanges()) {
-		Run(action);
-		return;
-	}
 	//A newer request replaces one still waiting for the answer
-	pending = std::move(action);
-	openQuestion = true;
+	if (std::optional<PendingAction> now = session.Request(std::move(action), !map.Empty())) {
+		Run(*now);
+	}
 }
 
 void MapImportSys::Run(PendingAction& action)
 {
 	switch (action.kind) {
-	case PendingAction::Kind::OPEN:
+	case ActionKind::OPEN:
 		OpenProject(action.path);
 		break;
-	case PendingAction::Kind::LOAD:
+	case ActionKind::LOAD:
 		StartLoading(action.path);
 		break;
-	case PendingAction::Kind::RECEIVE:
+	case ActionKind::RECEIVE:
 		if (action.received) {
 			InstallReceived(*action.received);
 		}
 		break;
-	case PendingAction::Kind::QUIT:
-		quitApproved = true;
+	case ActionKind::QUIT:
+		session.ApproveQuit();
 		break;
 	}
 }
@@ -359,7 +331,7 @@ void MapImportSys::Run(PendingAction& action)
 void MapImportSys::Receive(mapproject::Project project)
 {
 	PendingAction action;
-	action.kind = PendingAction::Kind::RECEIVE;
+	action.kind = ActionKind::RECEIVE;
 	action.received = std::move(project);
 	Request(std::move(action));
 }
@@ -373,35 +345,18 @@ void MapImportSys::InstallReceived(mapproject::Project& project)
 	HeightField noOriginal;
 	const float unit = ToUnits(project.working, noOriginal);
 	InstallMap(std::move(project.working), unit, project.pixelMetres);
-	receivedInstalled = true;
+	session.MarkReceived();
 	original = HeightField();
-	projectPath.clear();
 	projectSource = project.source;
 	projectGeneration = project.generation;
 	seaLevelMetres = project.seaLevel;
 	//A generated map lies nowhere on Earth
 	georeference.reset();
-	if (const std::string biomeError = UseBiomeSettings(project.biomes); !biomeError.empty()) {
+	if (const std::string biomeError = biomes.UseSettings(project.biomes, seaLevelMetres, view, renderSettings.displayMode); !biomeError.empty()) {
 		SetProjectStatus("Biome settings of the map ignored: " + biomeError, true);
 	}
-	//"TerrainGen map at (12, -40)" -> "terraingen_map_at_12_-40"
-	suggestedName.clear();
-	for (char c : project.source) {
-		const unsigned char u = static_cast<unsigned char>(c);
-		if (std::isalnum(u) || c == '-') {
-			suggestedName += static_cast<char>(std::tolower(u));
-		}
-		else if (!suggestedName.empty() && suggestedName.back() != '_') {
-			suggestedName += '_';
-		}
-	}
-	while (!suggestedName.empty() && suggestedName.back() == '_') {
-		suggestedName.pop_back();
-	}
-	if (suggestedName.empty()) {
-		suggestedName = "map";
-	}
-	dirty = true;
+	//A new project, not saved yet, named after the source of the map
+	session.SetUnsaved(MapProjectSession::SuggestedNameOf(project.source), true);
 	mapPath.clear();
 	mapInfo = heightmap::ImportInfo();
 	mapInfo.bitsPerSample = 32;
@@ -415,88 +370,74 @@ void MapImportSys::InstallReceived(mapproject::Project& project)
 void MapImportSys::RequestQuit()
 {
 	//Closing again while the save asked for by the question is running: it closes the window when it is done
-	if (afterSave && afterSave->kind == PendingAction::Kind::QUIT) {
+	if (session.QuitAfterSave()) {
 		return;
 	}
 	PendingAction action;
-	action.kind = PendingAction::Kind::QUIT;
+	action.kind = ActionKind::QUIT;
 	Request(std::move(action));
 }
 
 bool MapImportSys::TakeQuit()
 {
-	const bool approved = quitApproved;
-	quitApproved = false;
-	return approved;
+	return session.TakeQuit();
 }
 
 void MapImportSys::ImGuiModals()
 {
 	const char* title = "Unsaved changes";
 	//A save asked for by the question may take seconds and the Project tab may not be shown: say so over the scene
-	if (afterSave && saveJob.IsRunning()) {
+	if (session.SavingForQuestion() && saveJob.IsRunning()) {
 		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 		ImGui::Begin("##savingProject", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
 			ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
 		ImGui::TextUnformatted(projectStatus.c_str());
 		ImGui::End();
 	}
-	if (openQuestion) {
+	if (session.TakeOpenQuestion()) {
 		ImGui::OpenPopup(title);
-		openQuestion = false;
 	}
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		return;
 	}
 	const char* what = "";
-	if (pending) {
+	if (const std::optional<PendingAction>& pending = session.Pending()) {
 		switch (pending->kind) {
-		case PendingAction::Kind::OPEN: what = "opening another project"; break;
-		case PendingAction::Kind::LOAD: what = "loading another map"; break;
-		case PendingAction::Kind::RECEIVE: what = "taking the map sent from another mode"; break;
-		case PendingAction::Kind::QUIT: what = "closing the application"; break;
+		case ActionKind::OPEN: what = "opening another project"; break;
+		case ActionKind::LOAD: what = "loading another map"; break;
+		case ActionKind::RECEIVE: what = "taking the map sent from another mode"; break;
+		case ActionKind::QUIT: what = "closing the application"; break;
 		}
 	}
 	ImGui::Text("The project %s has changes that are not saved.", ProjectName().c_str());
 	ImGui::Text("Save them before %s?", what);
-	if (!questionError.empty()) {
+	if (!session.QuestionError().empty()) {
 		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-		ImGui::TextWrapped("%s", questionError.c_str());
+		ImGui::TextWrapped("%s", session.QuestionError().c_str());
 		ImGui::PopStyleColor();
 	}
 	if (ImGui::Button("Save")) {
-		afterSave = std::move(pending);
-		pending.reset();
-		questionError.clear();
+		session.SaveFirst();
 		ImGui::CloseCurrentPopup();
 		//A project without a file asks where to save it: cancelling that cancels the action too
 		SetProjectStatus("", false);
 		SaveProject();
 		if (!saveJob.IsRunning()) {
 			//A save that could not start (busy, dialog failed) asks again with the reason
-			if (projectStatusIsError && afterSave) {
-				pending = std::move(afterSave);
-				questionError = projectStatus;
-				openQuestion = true;
-			}
-			afterSave.reset();
+			session.SaveNotStarted(projectStatusIsError ? projectStatus : std::string());
 		}
 	}
 	ImGui::SameLine();
 	if (ImGui::Button("Discard")) {
-		questionError.clear();
 		ImGui::CloseCurrentPopup();
-		if (pending) {
-			PendingAction action = std::move(*pending);
-			pending.reset();
-			Run(action);
+		if (std::optional<PendingAction> action = session.Discard()) {
+			Run(*action);
 		}
 	}
 	ImGui::SameLine();
 	if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-		pending.reset();
-		questionError.clear();
+		session.Cancel();
 		ImGui::CloseCurrentPopup();
 	}
 	ImGui::EndPopup();
@@ -508,7 +449,7 @@ void MapImportSys::OpenProject(const std::filesystem::path& path)
 		SetProjectStatus("Wait for the current save or load to finish", true);
 		return;
 	}
-	const uint64_t version = mapVersion;
+	const uint64_t version = session.MapVersion();
 	projectJob.Start([path, version](const auto& cancel) {
 		ProjectLoad result;
 		result.path = path;
@@ -531,35 +472,32 @@ void MapImportSys::OpenProject(const std::filesystem::path& path)
 		result.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		return result;
 	});
-	SetProjectStatus("Opening " + FileNameOf(path) + "...", false);
+	SetProjectStatus("Opening " + platform::FileNameUtf8(path) + "...", false);
 }
 
 void MapImportSys::InstallProject(ProjectLoad& result)
 {
 	if (!result.ok) {
 		//The current map and project stay
-		SetProjectStatus("Could not open " + FileNameOf(result.path) + ": " + result.error, true);
+		SetProjectStatus("Could not open " + platform::FileNameUtf8(result.path) + ": " + result.error, true);
 		return;
 	}
-	if (result.version != mapVersion) {
-		SetProjectStatus("Dropped " + FileNameOf(result.path) + ": another map was shown while it was opening", true);
+	if (result.version != session.MapVersion()) {
+		SetProjectStatus("Dropped " + platform::FileNameUtf8(result.path) + ": another map was shown while it was opening", true);
 		return;
 	}
 	mapproject::Project& project = result.project;
 	InstallMap(std::move(project.working), result.metresPerUnit, project.pixelMetres);
 	original = std::move(project.original);
 	renderSettings.heightScale = trueHeightScale * project.verticalExaggeration;
-	projectPath = result.path;
+	//The project is this file, nothing to save
+	session.SetFile(result.path);
 	projectSource = project.source;
 	projectGeneration = project.generation;
 	seaLevelMetres = project.seaLevel;
 	georeference = project.georeference;
-	plantSettings = project.vegetation;
-	placedPlants = std::move(project.placedPlants);
-	placedUploadStale = true;
-	const std::u8string stem = projectPath.stem().u8string();
-	suggestedName = std::string(stem.begin(), stem.end());
-	dirty = false;
+	vegetation.SetSettings(project.vegetation);
+	vegetation.SetPlaced(std::move(project.placedPlants));
 	mapPath = result.path;
 	mapInfo = heightmap::ImportInfo();
 	mapInfo.bitsPerSample = 32;
@@ -567,34 +505,34 @@ void MapImportSys::InstallProject(ProjectLoad& result)
 	mapInfo.metres = true;
 	lastLoadMs = result.ms;
 	lookDown = true;
-	SetProjectStatus("Opened " + FileNameOf(result.path), false);
+	SetProjectStatus("Opened " + platform::FileNameUtf8(result.path), false);
 	//River settings of the project (none in version 1: rivers off)
-	riverConfig = rivers::RiverConfig();
+	rivers::RiverConfig parsedRivers;
 	if (!project.rivers.empty()) {
 		std::string riverError;
-		if (!preset::RiversFromJson(project.rivers, riverConfig, riverError)) {
-			SetProjectStatus("Opened " + FileNameOf(result.path) + "; river settings ignored: " + riverError, true);
+		if (!preset::RiversFromJson(project.rivers, parsedRivers, riverError)) {
+			SetProjectStatus("Opened " + platform::FileNameUtf8(result.path) + "; river settings ignored: " + riverError, true);
 		}
 	}
+	hydrology.SetConfig(parsedRivers);
 	//Biome settings of the project (none before version 3: biomes off); land cover files beside the project when moved with it
-	if (const std::string biomeError = UseBiomeSettings(project.biomes, projectPath.parent_path()); !biomeError.empty()) {
-		SetProjectStatus("Opened " + FileNameOf(result.path) + "; biome settings ignored: " + biomeError, true);
+	if (const std::string biomeError = biomes.UseSettings(project.biomes, seaLevelMetres, view, renderSettings.displayMode, session.Path().parent_path()); !biomeError.empty()) {
+		SetProjectStatus("Opened " + platform::FileNameUtf8(result.path) + "; biome settings ignored: " + biomeError, true);
 	}
 	//Painted biomes of the project (version 4)
 	if (!project.paint.texels.empty()) {
 		if (project.paint.width == map.GetWidth() && project.paint.height == map.GetHeight()) {
-			UsePaint(std::move(project.paint));
+			biomes.UsePaint(std::move(project.paint), glm::ivec2(map.GetWidth(), map.GetHeight()));
 		}
 		else {
-			SetProjectStatus("Opened " + FileNameOf(result.path) + "; painted biomes of another size ignored", true);
+			SetProjectStatus("Opened " + platform::FileNameUtf8(result.path) + "; painted biomes of another size ignored", true);
 		}
 	}
 }
 
 std::filesystem::path MapImportSys::ProjectFolder() const
 {
-	const std::string text = projectFolder;
-	return std::filesystem::path(std::u8string(text.begin(), text.end()));
+	return platform::FromUtf8(projectFolder);
 }
 
 void MapImportSys::RefreshProjects()
@@ -613,7 +551,7 @@ void MapImportSys::BrowseForProject()
 		}
 		return;
 	}
-	Request({ PendingAction::Kind::OPEN, *file, std::nullopt });
+	Request({ ActionKind::OPEN, *file, std::nullopt });
 }
 
 void MapImportSys::ProjectImGui()
@@ -666,10 +604,10 @@ void MapImportSys::ProjectImGui()
 	}
 	else if (ImGui::BeginListBox("##projects", ImVec2(-FLT_MIN, 0.0f))) {
 		for (const std::filesystem::path& file : projects) {
-			const bool current = file == projectPath;
-			ImGui::Selectable(FileNameOf(file).c_str(), current, ImGuiSelectableFlags_AllowDoubleClick);
+			const bool current = file == session.Path();
+			ImGui::Selectable(platform::FileNameUtf8(file).c_str(), current, ImGuiSelectableFlags_AllowDoubleClick);
 			if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !busy) {
-				Request({ PendingAction::Kind::OPEN, file, std::nullopt });
+				Request({ ActionKind::OPEN, file, std::nullopt });
 			}
 		}
 		ImGui::EndListBox();
@@ -677,53 +615,19 @@ void MapImportSys::ProjectImGui()
 	ImGui::TextDisabled("Double click opens a project.");
 }
 
-int MapImportSys::Downsample() const
-{
-	return 1 << downsampleIndex;
-}
-
-void MapImportSys::Select(const std::filesystem::path& path)
-{
-	selected = path;
-	std::string inspectError;
-	inspected = heightmap::Inspect(path, header, inspectError);
-	if (!inspected) {
-		error = FileNameOf(path) + ": " + inspectError;
-		return;
-	}
-	error.clear();
-	//The whole file, reduced as little as needed to fit
-	area[0] = area[1] = 0;
-	area[2] = header.width;
-	area[3] = header.height;
-	const int fit = dem::FitDownsample(header.width, header.height);
-	downsampleIndex = 0;
-	while ((1 << downsampleIndex) < fit && downsampleIndex + 1 < downsampleChoices) {
-		downsampleIndex++;
-	}
-	const heightmap::ImportInfo& info = header.info;
-	filePixelMetres = info.pixelSize ? dem::PixelSizeMetres(*info.pixelSize, info.geographic, info.latitude) : glm::dvec2(1.0);
-	pixelSize = static_cast<float>((filePixelMetres.x + filePixelMetres.y) / 2.0);
-}
-
 void MapImportSys::StartLoading(const std::filesystem::path& path, bool reload)
 {
 	if (Busy()) {
-		error = "Wait for the current save or load to finish";
+		browser.SetError("Wait for the current save or load to finish");
 		return;
 	}
-	error.clear();
-	heightmap::ImportOptions options;
-	const bool custom = selectedRange == customRange;
-	options.range = custom ? heightmap::ValueRange{ customLowest, customHighest } : valueRanges[selectedRange];
-	if (inspected && path == selected) {
-		options.crop = heightmap::PixelRect{ area[0], area[1], area[2], area[3] };
-		options.downsample = Downsample();
-		options.epsg = chosenEpsg;
-	}
-	const float rangeUnit = custom ? 0.0f : rangeMetresPerUnit[selectedRange];
-	const double pixel = static_cast<double>(pixelSize) * options.downsample;
-	const uint64_t version = mapVersion;
+	browser.SetError("");
+	const MapFileBrowser::LoadOptions load = browser.OptionsFor(path);
+	const heightmap::ImportOptions options = load.import;
+	const bool custom = load.custom;
+	const float rangeUnit = load.rangeMetresPerUnit;
+	const double pixel = load.pixelMetres;
+	const uint64_t version = session.MapVersion();
 	job.Start([path, options, custom, rangeUnit, pixel, reload, version]() {
 		LoadResult result;
 		result.path = path;
@@ -765,11 +669,11 @@ void MapImportSys::InstallResult(LoadResult& result)
 {
 	if (!result.ok) {
 		//The previously loaded map stays on screen
-		error = FileNameOf(result.path) + ": " + result.error;
+		browser.SetError(platform::FileNameUtf8(result.path) + ": " + result.error);
 		return;
 	}
-	if (result.version != mapVersion) {
-		error = "Dropped " + FileNameOf(result.path) + ": another map was shown while it was loading";
+	if (result.version != session.MapVersion()) {
+		browser.SetError("Dropped " + platform::FileNameUtf8(result.path) + ": another map was shown while it was loading");
 		return;
 	}
 	mapInfo = result.info;
@@ -787,67 +691,45 @@ void MapImportSys::InstallResult(LoadResult& result)
 	//And the vertical exaggeration: InstallMap shows the new map in its true proportions
 	const float keptExaggeration = renderSettings.heightScale / trueHeightScale;
 	if (result.reload) {
-		keptPaint = std::move(biomePaint);
-		keptPlants = std::move(placedPlants);
+		keptPaint = std::move(biomes.PaintMutable());
+		keptPlants = std::move(vegetation.PlacedMutable());
 	}
 	InstallMap(std::move(result.map), result.metresPerUnit, result.pixelMetres);
 	if (result.reload && std::isfinite(keptExaggeration) && keptExaggeration > 0.0f) {
 		renderSettings.heightScale = trueHeightScale * keptExaggeration;
 	}
 	if (!keptPaint.texels.empty() && keptPaint.width == map.GetWidth() && keptPaint.height == map.GetHeight()) {
-		UsePaint(std::move(keptPaint));
+		biomes.UsePaint(std::move(keptPaint), glm::ivec2(map.GetWidth(), map.GetHeight()));
 	}
 	if (!keptPlants.plants.empty()) {
-		placedPlants = std::move(keptPlants);
-		placedUploadStale = true;
+		vegetation.SetPlaced(std::move(keptPlants));
 	}
 	original = HeightField();
-	dirty = true;
+	session.MarkDirty();
 	if (!result.reload) {
-		//A new project, not saved yet
-		projectPath.clear();
-		projectSource = FileNameOf(result.path);
+		//A new project, not saved yet, named after the file
+		session.SetUnsaved(platform::StemUtf8(result.path), true);
+		projectSource = platform::FileNameUtf8(result.path);
 		projectGeneration.clear();
 		seaLevelMetres.reset();
-		UseBiomeSettings(std::string());
-		const std::u8string stem = result.path.stem().u8string();
-		suggestedName = std::string(stem.begin(), stem.end());
+		biomes.UseSettings(std::string(), seaLevelMetres, view, renderSettings.displayMode);
 	}
 }
 
-void MapImportSys::Draw(Renderer& renderer, Camera& camera, LightSource& light)
+void MapImportSys::Draw(RenderContext& context)
 {
+	Renderer& renderer = context.renderer;
+	Camera& camera = context.camera;
+	LightSource& light = context.light;
 	//A stroke may paint above 1.5 map units (the units change only after it); the culling has to keep those patches
-	renderSettings.heightBound = stroke ? stroke->limit : 1.5f;
-	//LAND COVER shows the class map; without one (new map, climate source, biomes off) the mode goes back to the biomes or grey
-	if (LandCoverShown()) {
-		std::array<glm::vec3, 256> colors;
-		colors.fill(glm::vec3(0.5f));
-		for (const mapbiomes::LandCoverClass& c : biomeSettings.classes) {
-			if (c.code >= 1 && c.code <= 255) {
-				colors[c.code] = c.color;
-			}
-		}
-		view.SetLandCover(classTexture.get(), colors);
-	}
-	else {
-		view.SetLandCover(nullptr, {});
-		//While the class map is computed again (new map, other files) the mode stays, grey until it comes
-		const bool coming = LandCoverOn() && (landCoverStale || landCoverJob.IsRunning());
-		if (renderSettings.displayMode == utilities::heightMapMode::LAND_COVER && !coming) {
-			renderSettings.displayMode = BiomesOn() ? utilities::heightMapMode::BIOMES : utilities::heightMapMode::GREYSCALE;
-		}
-	}
+	renderSettings.heightBound = brushes.HeightBound();
+	biomes.ApplyForDraw(view, renderSettings.displayMode, glm::ivec2(map.GetWidth(), map.GetHeight()));
 	view.Draw(renderer, camera, light, renderSettings);
 	//Before the water, which writes no depth anyway, and before the plants: the depth under the cursor is the terrain
-	PickUnderCursor(camera, light);
-	vegetation.Draw(camera, light, renderSettings, vegetationModels);
-	//The plants put by hand are drawn with the settings of the "Drawing" node of the Vegetation tab
-	placedLayer.CopyViewSettings(vegetation);
-	placedLayer.Draw(camera, light, renderSettings, vegetationModels);
-	ProjectPlacedDots(camera, light);
-	lastLight = &light;
-	const bool rivers = RiversOn() && riverMap.Ready();
+	const bool anyStroke = brushes.SculptStrokeActive() || biomes.PaintStrokeActive() || vegetation.StrokeActive();
+	brushes.PickUnderCursor(camera, light, renderSettings, view, map, BrushOn(), anyStroke, ActiveBrushRadius());
+	vegetation.Draw(camera, light, renderSettings, view, map, pixelMetres.x);
+	const RiverMap* rivers = hydrology.MapForDraw();
 	const TextureClass* height = view.GetLayerTexture(TerrainView::Layer::TERRAIN);
 	if (map.Empty() || !height || (!seaLevelMetres && !rivers)) {
 		return;
@@ -858,51 +740,36 @@ void MapImportSys::Draw(Renderer& renderer, Camera& camera, LightSource& light)
 	const glm::vec2 worldTexelOrigin = (-glm::vec2(view.GetMapWidth(), view.GetMapHeight()) * 0.5f + 0.5f) * TerrainView::worldUnitsPerTexel;
 	//Without a sea its surface lies under the whole map, hidden by the terrain
 	const float sea = seaLevelMetres ? *seaLevelMetres / metresPerUnit : mapMin - 1.0f;
-	water.DrawMap(*height, view.GetWorldCorner(), size, worldTexelOrigin, camera, light, renderSettings, sea * renderSettings.heightScale,
-		view.GetFlatViewMin(), view.GetFlatViewMax(), rivers ? &riverMap : nullptr);
+	water->DrawMap(*height, view.GetWorldCorner(), size, worldTexelOrigin, camera, light, renderSettings, sea * renderSettings.heightScale,
+		view.GetFlatViewMin(), view.GetFlatViewMax(), rivers);
 }
 
-std::filesystem::path MapImportSys::Folder() const
+void MapImportSys::SetGeoreference(std::optional<geo::GeoReference> reference)
 {
-	//The text field holds UTF-8, a plain std::string would be read in the system code page
-	const std::string text = folder;
-	return std::filesystem::path(std::u8string(text.begin(), text.end()));
-}
-
-void MapImportSys::RefreshFiles()
-{
-	files = heightmap::ListImportable(Folder());
-	if (std::find(files.begin(), files.end(), selected) == files.end()) {
-		selected.clear();
-		inspected = false;
-	}
-	listed = true;
-}
-
-void MapImportSys::BrowseForFile()
-{
-	std::string dialogError;
-	const std::optional<std::filesystem::path> file = OpenFileDialog(
-		L"Height maps (*.png, *.r16, *.raw, *.tif, *.tiff, *.hgt, *.asc)\0*.png;*.r16;*.raw;*.tif;*.tiff;*.hgt;*.asc\0", Folder(), dialogError);
-	if (!file) {
-		error = dialogError;
-		return;
-	}
-
-	//The list follows the chosen folder, unless its path does not fit the text field
-	const std::u8string parent = file->parent_path().u8string();
-	if (parent.size() < sizeof(folder)) {
-		std::copy(parent.begin(), parent.end(), folder);
-		folder[parent.size()] = '\0';
-		RefreshFiles();
-	}
-	//Not loaded right away: a large file may need an area or a downsample first
-	Select(*file);
+	georeference = reference;
+	session.MarkDirty();
+	biomes.OnGeoreferenceChanged();
 }
 
 void MapImportSys::ImGuiRightPanel()
 {
-	SculptInputImGui();
+	vegetation.DrawPlacedDotsImGui(FlatView());
+	const bool brushOn = BrushOn();
+	const float wheel = brushes.CaptureInput(brushOn);
+	if (wheel != 0.0f) {
+		if (brushes.IsActive(MapBrushController::ActiveBrush::PLANT)) {
+			vegetation.ScaleBrushRadius(wheel);
+		}
+		else if (brushes.IsActive(MapBrushController::ActiveBrush::BIOME)) {
+			biomes.ScalePaintRadius(wheel);
+		}
+	}
+	const ImU32 outlineColor = brushes.IsActive(MapBrushController::ActiveBrush::PLANT)
+		? (brushes.Invert() ? IM_COL32(200, 200, 200, 230) : IM_COL32(90, 220, 90, 230))
+		: brushes.IsActive(MapBrushController::ActiveBrush::BIOME)
+		? biomes.PaintOutlineColor(brushes.Invert())
+		: brushes.SculptOutlineColor();
+	brushes.DrawOutline(brushOn, outlineColor);
 	//Ctrl+S anywhere in this mode, unless a text field takes the keys
 	if (!ImGui::GetIO().WantTextInput && !map.Empty()) {
 		if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) {
@@ -921,8 +788,28 @@ void MapImportSys::ImGuiRightPanel()
 	const PanelTabs::Tab tabs[] = {
 		{ "Project", [this] { ProjectImGui(); } },
 		{ "Edit", [this] { EditImGui(); } },
-		{ "Biomes", [this] { BiomesImGui(); } },
-		{ "Vegetation", [this] { VegetationImGui(); } },
+		{ "Biomes", [this] {
+			bool biomeBrushOn = brushes.IsActive(MapBrushController::ActiveBrush::BIOME);
+			biomes.ImGuiDraw(map, mapPath, seaLevelMetres, georeference, Busy(), biomeBrushOn,
+				[this] { brushes.SetActive(MapBrushController::ActiveBrush::BIOME); },
+				[this] { session.MarkDirty(); },
+				[this](std::optional<geo::GeoReference> ref) { SetGeoreference(ref); },
+				[this](mapedit::Step step) { PushHistory(std::move(step)); },
+				view, renderSettings.displayMode);
+			if (!biomeBrushOn && brushes.IsActive(MapBrushController::ActiveBrush::BIOME)) {
+				brushes.SetActive(MapBrushController::ActiveBrush::NONE);
+			}
+		} },
+		{ "Vegetation", [this] {
+			bool plantBrushOn = brushes.IsActive(MapBrushController::ActiveBrush::PLANT);
+			vegetation.ImGuiDraw(map, pixelMetres.x, biomes.On(), Busy(), plantBrushOn, seaLevelMetres,
+				[this] { brushes.SetActive(MapBrushController::ActiveBrush::PLANT); },
+				[this](mapedit::Step step) { PushHistory(std::move(step)); },
+				[this] { session.MarkDirty(); });
+			if (!plantBrushOn && brushes.IsActive(MapBrushController::ActiveBrush::PLANT)) {
+				brushes.SetActive(MapBrushController::ActiveBrush::NONE);
+			}
+		} },
 		{ "Load", [this] { LoadImGui(); } },
 	};
 	importTabs.Draw("import", tabs);
@@ -930,137 +817,17 @@ void MapImportSys::ImGuiRightPanel()
 
 void MapImportSys::LoadImGui()
 {
-	if (!listed) {
-		RefreshFiles();
+	const bool edited = !original.Empty() || history.CanUndo();
+	switch (browser.ImGuiDraw(Busy(), mapPath, edited)) {
+	case MapFileBrowser::Request::NONE:
+		break;
+	case MapFileBrowser::Request::LOAD:
+		Request({ ActionKind::LOAD, browser.Selected(), std::nullopt });
+		break;
+	case MapFileBrowser::Request::RELOAD:
+		StartLoading(browser.Selected(), true);
+		break;
 	}
-	const bool loading = Busy();
-
-	ImGui::BeginDisabled(loading);
-	if (ImGui::Button("Browse...")) {
-		BrowseForFile();
-	}
-	ImGui::EndDisabled();
-
-	if (ImGui::InputText("Folder", folder, sizeof(folder))) {
-		RefreshFiles();
-	}
-	if (ImGui::Button("Refresh list")) {
-		RefreshFiles();
-	}
-	if (files.empty()) {
-		ImGui::TextWrapped("No height maps (PNG, R16, RAW, TIFF, HGT, ASC) in this folder.");
-	}
-
-	if (ImGui::BeginCombo("File", selected.empty() ? "[none]" : FileNameOf(selected).c_str())) {
-		for (const std::filesystem::path& file : files) {
-			bool isSelected = file == selected;
-			if (ImGui::Selectable(FileNameOf(file).c_str(), isSelected) && !isSelected) {
-				Select(file);
-			}
-			if (isSelected) {
-				ImGui::SetItemDefaultFocus();
-			}
-		}
-		ImGui::EndCombo();
-	}
-
-	ImGui::BeginDisabled(loading);
-	const bool valid = OptionsImGui();
-	ImGui::EndDisabled();
-
-	ImGui::BeginDisabled(loading || selected.empty() || !valid);
-	if (ImGui::Button("Load")) {
-		Request({ PendingAction::Kind::LOAD, selected, std::nullopt });
-	}
-	ImGui::EndDisabled();
-	if (loading) {
-		ImGui::SameLine();
-		ImGui::Text("Loading...");
-	}
-
-	if (!error.empty()) {
-		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-		ImGui::TextWrapped("Error: %s", error.c_str());
-		ImGui::PopStyleColor();
-	}
-}
-
-bool MapImportSys::OptionsImGui()
-{
-	if (!inspected) {
-		return false;
-	}
-	const heightmap::ImportInfo& info = header.info;
-	ImGui::Text("%d x %d, %d-bit%s", header.width, header.height, info.bitsPerSample, info.floatingPoint ? " float" : "");
-	if (info.rotated) {
-		ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Rotated GeoTIFF: its georeference is not supported and is ignored");
-	}
-	if (info.geographic) {
-		ImGui::TextWrapped("Geographic coordinates: no reprojection, pixels in metres at latitude %.2f", info.latitude);
-	}
-	//Where the map lies, for the land cover of the Biomes tab; coordinates without a named system get one chosen here
-	if (info.georeference && info.georeference->epsg == 0) {
-		utilities::SystemComboImGui("Coordinate system", chosenEpsg);
-		ImGui::TextDisabled("The file does not name the system of its coordinates; land cover is placed in this one.");
-	}
-	else if (info.georeference) {
-		ImGui::TextWrapped("Coordinate system: %s", geo::SystemName(info.georeference->epsg).c_str());
-	}
-	const double longer = std::max(filePixelMetres.x, filePixelMetres.y);
-	if (std::abs(filePixelMetres.x - filePixelMetres.y) > 0.01 * longer) {
-		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
-		ImGui::TextWrapped("Pixels are not square: %.2f x %.2f m - the map is shown with their mean", filePixelMetres.x, filePixelMetres.y);
-		ImGui::PopStyleColor();
-	}
-
-	bool valid = true;
-	if (NeedsRange()) {
-		//Changing the range of the loaded map reads its file again; the new range applies to it right away. Not once the map is edited:
-		//the reload would replace the edits without asking, so the range waits for the next Load (which asks about unsaved changes)
-		const bool edited = !original.Empty() || history.CanUndo();
-		if (ImGui::Combo("Value range", &selectedRange, valueRangeNames) && mapPath == selected && selectedRange != customRange && !edited) {
-			StartLoading(selected, true);
-		}
-		if (edited && mapPath == selected) {
-			ImGui::TextDisabled("The map is edited: a new range applies when the file is loaded again.");
-		}
-		if (selectedRange == customRange) {
-			ImGui::InputFloat("Lowest (m)", &customLowest, 0.0f, 0.0f, "%.1f");
-			ImGui::InputFloat("Highest (m)", &customHighest, 0.0f, 0.0f, "%.1f");
-			if (!(customHighest > customLowest)) {
-				ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "Highest must be above lowest");
-				valid = false;
-			}
-		}
-	}
-	if (ImGui::InputFloat("Pixel size (m)", &pixelSize, 0.0f, 0.0f, "%.3f")) {
-		pixelSize = std::max(pixelSize, 0.001f);
-	}
-
-	ImGui::InputInt4("Area x, y, w, h", area);
-	ImGui::SameLine();
-	if (ImGui::SmallButton("Whole file")) {
-		area[0] = area[1] = 0;
-		area[2] = header.width;
-		area[3] = header.height;
-	}
-	ImGui::Combo("Downsample", &downsampleIndex, "1\0" "2\0" "4\0" "8\0");
-
-	const bool areaInside = area[0] >= 0 && area[1] >= 0 && area[2] >= 1 && area[3] >= 1
-		&& static_cast<long long>(area[0]) + area[2] <= header.width && static_cast<long long>(area[1]) + area[3] <= header.height;
-	const int factor = Downsample();
-	const int resultWidth = areaInside ? (area[2] + factor - 1) / factor : 0;
-	const int resultHeight = areaInside ? (area[3] + factor - 1) / factor : 0;
-	if (!areaInside) {
-		ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "The area lies outside the file (%d x %d)", header.width, header.height);
-		return false;
-	}
-	ImGui::Text("Result: %d x %d, pixel %.2f m", resultWidth, resultHeight, pixelSize * factor);
-	if (resultWidth < 2 || resultHeight < 2 || resultWidth > dem::maxMapSize || resultHeight > dem::maxMapSize) {
-		ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "The result must be 2 to %d on each side: choose a smaller area or a larger downsample", dem::maxMapSize);
-		valid = false;
-	}
-	return valid;
 }
 
 void MapImportSys::ImGuiDisplay()
@@ -1068,11 +835,12 @@ void MapImportSys::ImGuiDisplay()
 	TerrainRenderSettings& s = renderSettings;
 	//Biome colors exist only with biomes on (Biomes tab); a file has no infinite generation
 	//Around the true proportions of the map too (a flat DEM of 90 m pixels has a true scale of about 2)
+	const glm::ivec2 mapSize(map.GetWidth(), map.GetHeight());
 	const glm::vec2 heightScaleRange = map.Empty() ? glm::vec2(16.0f, 4096.0f)
 		: glm::vec2(std::min(16.0f, trueHeightScale / 16.0f), std::max(4096.0f, trueHeightScale * 16.0f));
-	if (utilities::DisplayModeImGui(s.modelScale, s.topoStep, s.topoBandWidth, s.heightScale, s.displayMode, s.wireFrame, s.map2d, s.flatZoom, nullptr, LandCoverShown(),
-		heightScaleRange)) {
-		if (s.displayMode == utilities::heightMapMode::BIOMES && !BiomesOn()) {
+	if (utilities::DisplayModeImGui(s.modelScale, s.topoStep, s.topoBandWidth, s.heightScale, s.displayMode, s.wireFrame, s.map2d, s.flatZoom, nullptr,
+		biomes.LandCoverShown(mapSize), heightScaleRange)) {
+		if (s.displayMode == utilities::heightMapMode::BIOMES && !biomes.On()) {
 			s.displayMode = utilities::heightMapMode::GREYSCALE;
 		}
 	}
@@ -1084,7 +852,7 @@ void MapImportSys::ImGuiDisplay()
 		}
 	}
 	utilities::TerrainDetailImGui(s.tessPixels);
-	water.ImGuiDraw();
+	RenderPanels::WaterSettings(*water);
 }
 
 void MapImportSys::ImGuiSaving()
@@ -1106,93 +874,24 @@ void MapImportSys::ImGuiSaving()
 	pack.generation = [generation] { return generation; };
 	pack.heightmaps = { { map.GetWidth(), map.GetHeight(), "", [this] { return map; } } };
 	//Material and biome maps of the last GPU pass, when it was made for this map
-	const int width = map.GetWidth(), height = map.GetHeight();
-	const TextureClass* splat = view.GetSplatTexture();
-	const TextureClass* colors = view.GetLayerTexture(TerrainView::Layer::BIOMES);
-	auto sameSize = [width, height](const TextureClass* t) { return t && t->GetWidth() == width && t->GetHeight() == height; };
-	//Ids of an older table or map would not match the manifest or the heights
-	const bool landCoverCurrent = !LandCoverOn() || (!landCoverStale && !landCoverJob.IsRunning());
-	const bool biomesCurrent = !climateStale && !biomesStale && !climateJob.IsRunning() && !stroke && !paintStroke && landCoverCurrent;
-	if (BiomesOn() && biomesCurrent && sameSize(splat) && sameSize(colors) && sameSize(biomeIds.get())) {
-		pack.materials = ExportPanel::SplatSource(*splat, materialNames);
-		if (terrainMaterials) {
-			pack.materials->textures = [materials = terrainMaterials](float metresPerTexel) { return materials->ExportTextures(metresPerTexel); };
-		}
-		const TextureClass* ids = biomeIds.get();
-		pack.biomes = ExportPanel::BiomeTableSource(biomeSettings.config.table, [ids] {
-			BiomeMap read(ids->GetWidth(), ids->GetHeight());
-			ids->Read(GL_RED_INTEGER, GL_INT, static_cast<int>(read.Size() * sizeof(int)), read.Data());
-			return read;
-		}, *colors);
-	}
-	else {
-		pack.layersMissing = !BiomesOn() ? "Material and biome maps: turn on biomes in the Biomes tab."
-			: "Material and biome maps: wait until the biomes are computed.";
-	}
+	const glm::ivec2 mapSize(map.GetWidth(), map.GetHeight());
+	biomes.FillExport(pack, view, terrainMaterials, mapSize, brushes.SculptStrokeActive());
 	//Plants as shown: the automatic ones with the same input and limit, the ids of the same pass, slopes from the heights; then the placed ones
-	const bool automatic = PlantsOn();
-	const bool hasPlaced = !placedPlants.plants.empty();
-	if (ReadyModels() == 0) {
-		pack.vegetationMissing = "Vegetation: no models loaded.";
-	}
-	else if (!automatic && !hasPlaced) {
-		pack.vegetationMissing = "Vegetation: turn on Plants or place plants in the Vegetation tab.";
-	}
-	else if (automatic && (!biomesCurrent || !sameSize(biomeIds.get()))) {
-		pack.vegetationMissing = "Vegetation: wait until the biomes are computed.";
-	}
-	else if (automatic && !RiversCurrent()) {
-		//The plants keep out of the water of the network, which belongs to the previous map until the new one comes
-		pack.vegetationMissing = "Vegetation: wait until the rivers are computed.";
-	}
-	else if (automatic && !hasPlaced && plantKept == vegexport::Kept::NONE && !plantsStale && !plantJob.IsRunning()) {
-		pack.vegetationMissing = "Vegetation: over 2 million trees on this map.";
-	}
-	else {
-		const TextureClass* ids = automatic ? biomeIds.get() : nullptr;
-		pack.vegetation = ExportPanel::VegetationSource{ [this, automatic] {
-			vegexport::Input input = PlantInput();
-			if (!automatic) {
-				input.layerMask = 0;
-			}
-			input.extra = placedplants::ToPlaced(placedPlants, map, metresPerUnit, static_cast<float>(pixelMetres.x), input.models);
-			return input;
-		}, [] { return std::vector<glm::vec4>(); }, [this, ids] {
-			//Without automatic plants no ids are read: zeros of the map size place nothing (layer mask 0)
-			if (!ids) {
-				return BiomeMap(map.GetWidth(), map.GetHeight());
-			}
-			BiomeMap read(ids->GetWidth(), ids->GetHeight());
-			ids->Read(GL_RED_INTEGER, GL_INT, static_cast<int>(read.Size() * sizeof(int)), read.Data());
-			return read;
-		} };
-	}
-	//Rivers and lakes of the network shown: positions in map texels, levels in metres / mapMetresPerHeight
-	if (!RiversCurrent()) {
-		pack.riverWaterMissing = "Rivers and lakes: wait until the river network is computed.";
-	}
-	else if (RiversOn() && riverNetwork && !riverNetwork->water.empty()) {
-		const float pixel = static_cast<float>(pixelMetres.x);
-		pack.riverWater = [this, pixel] {
-			std::vector<glm::vec3> triangles;
-			triangles.reserve(riverNetwork->water.size());
-			for (const hydrology::WaterVertex& v : riverNetwork->water) {
-				triangles.emplace_back(v.x * pixel, v.level * hydrology::mapMetresPerHeight, v.y * pixel);
-			}
-			return triangles;
-		};
-	}
+	vegetation.FillExport(pack, map, pixelMetres.x, metresPerUnit, seaLevelMetres, biomes.On(),
+		biomes.ReadyForExport(mapSize, view, brushes.SculptStrokeActive()), biomes.BiomeIds(), biomes.Settings(),
+		hydrology.On(), hydrology.Current(), hydrology.Network());
+	hydrology.FillExport(pack, static_cast<float>(pixelMetres.x));
 	exporter.ImGuiDraw(pack);
 }
 
-void MapImportSys::ImGuiOutput()
+void MapImportSys::ImGuiOutput(const Camera&)
 {
 	if (map.Empty()) {
 		ImGui::Text("No map loaded");
 		return;
 	}
 	ImGui::Text("Project: %s%s - %s", ProjectName().c_str(), HasUnsavedChanges() ? " *" : "", projectSource.c_str());
-	ImGui::Text("Map: %s (%dx%d, %d-bit%s%s), loaded in %.1f ms", mapPath.empty() ? "-" : FileNameOf(mapPath).c_str(), map.GetWidth(), map.GetHeight(),
+	ImGui::Text("Map: %s (%dx%d, %d-bit%s%s), loaded in %.1f ms", mapPath.empty() ? "-" : platform::FileNameUtf8(mapPath).c_str(), map.GetWidth(), map.GetHeight(),
 		mapInfo.bitsPerSample, mapInfo.floatingPoint ? " float" : "", mapInfo.convertedFromColor ? ", color converted to grey" : "", lastLoadMs);
 	ImGui::Text("Pixel: %.2f m%s", pixelMetres.x, mapInfo.geographic ? " (from degrees)" : "");
 	ImGui::Text("Heights: %.1f to %.1f m", mapMin * metresPerUnit, mapMax * metresPerUnit);

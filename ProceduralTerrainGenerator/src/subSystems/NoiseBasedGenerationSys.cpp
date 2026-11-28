@@ -7,8 +7,11 @@
 
 #include "imgui.h"
 
+#include "AppServices.h"
 #include "ErosionPanel.h"
 #include "Preset.h"
+#include "RenderPanels.h"
+#include "utilities.h"
 
 NoiseBasedGenerationSys::NoiseBasedGenerationSys()
 {
@@ -18,13 +21,16 @@ NoiseBasedGenerationSys::~NoiseBasedGenerationSys()
 {
 }
 
-bool NoiseBasedGenerationSys::Initialize(int _width, int _height, float _heightScale)
+bool NoiseBasedGenerationSys::Initialize(AppServices& _services)
 {
-	config.width = _width;
-	config.height = _height;
-	renderSettings.heightScale = _heightScale;
-	if (!view.Initialize(config.width, config.height) || !pipesView.Initialize(config.width, config.height) || !chunks.Initialize()
-		|| !gpu.Initialize() || !erosion.Initialize()) {
+	services = &_services;
+	config.width = startSize;
+	config.height = startSize;
+	renderSettings.heightScale = startHeightScale;
+	gpu = services->Generator();
+	erosion = services->Erosion();
+	if (!gpu || !erosion || !view.Initialize(config.width, config.height) || !pipesView.Initialize(config.width, config.height)
+		|| !chunks.Initialize()) {
 		return false;
 	}
 
@@ -36,12 +42,18 @@ bool NoiseBasedGenerationSys::Initialize(int _width, int _height, float _heightS
 	return true;
 }
 
-void NoiseBasedGenerationSys::Update(Camera& camera)
+void NoiseBasedGenerationSys::OnDeactivate()
 {
-	gpu.PollMeasure(lastGenerationMs);
+	services->ReleaseCaches();
+}
+
+void NoiseBasedGenerationSys::Update(RenderContext& context)
+{
+	Camera& camera = context.camera;
+	gpu->PollMeasure(lastGenerationMs);
 	exporter.Update();
 	for (int i = 0; i < methodCount; i++) {
-		erosion.PollMeasure(static_cast<erosion::Method>(i), eroded[i].lastMs);
+		erosion->PollMeasure(static_cast<erosion::Method>(i), eroded[i].lastMs);
 	}
 
 	const bool leftInfinite = chunksShown && !infiniteGeneration;
@@ -105,7 +117,7 @@ void NoiseBasedGenerationSys::UpdateErosion()
 		ErodedMap& map = eroded[static_cast<int>(method)];
 		erosion::ErosionConfig methodConfig = config.erosion;
 		methodConfig.method = method;
-		erosion.Erode(methodConfig, map.fromBase ? *base : *target, *target, erosionRuns++);
+		erosion->Erode(methodConfig, map.fromBase ? *base : *target, *target, erosionRuns++);
 		map.fromBase = false;
 		map.shown = true;
 	}
@@ -149,9 +161,9 @@ void NoiseBasedGenerationSys::GenerateFinite()
 		MapArea area;
 		area.origin = glm::vec2(mapOffset);
 		area.islandSize = glm::ivec2(config.width, config.height);
-		gpu.BeginMeasure();
-		gpu.GenerateNoise(config.noise, area, view.LayerTexture(TerrainView::Layer::TERRAIN, config.width, config.height));
-		gpu.EndMeasure();
+		gpu->BeginMeasure();
+		gpu->GenerateNoise(config.noise, area, view.LayerTexture(TerrainView::Layer::TERRAIN, config.width, config.height));
+		gpu->EndMeasure();
 	}
 	else {
 		std::cout << "[ERROR] Map size must be between 2 and 8192, keeping the previous map" << std::endl;
@@ -174,11 +186,11 @@ void NoiseBasedGenerationSys::UpdateChunks(const Camera& camera)
 	if (chunks.Plan(ChunkWorld::ViewFrom(camera, renderSettings)) == 0) {
 		return;
 	}
-	gpu.BeginMeasure();
+	gpu->BeginMeasure();
 	chunks.GenerateNext([&](const MapArea& area, TextureClass& height, TextureClass*, TextureClass*, TextureClass*) {
-		gpu.GenerateNoise(config.noise, area, height);
+		gpu->GenerateNoise(config.noise, area, height);
 	});
-	gpu.EndMeasure();
+	gpu->EndMeasure();
 }
 
 void NoiseBasedGenerationSys::RequestNoise()
@@ -211,31 +223,6 @@ void NoiseBasedGenerationSys::GoToMap(glm::ivec2 offset, Camera& camera)
 	TerrainView::LookDownAtMap(camera, renderSettings, offset, glm::ivec2(config.width, config.height));
 }
 
-void NoiseBasedGenerationSys::LoadPack(const exportpack::PackSource& source, Camera& camera)
-{
-	if (source.mode != packMode) {
-		packs.ReportError("The pack was made in the " + source.mode + " mode");
-		return;
-	}
-	if (source.generation.empty()) {
-		packs.ReportError("The pack has no generation parameters");
-		return;
-	}
-	if (!preset::ValidMapOffset(source.worldOrigin)) {
-		packs.ReportError("The world position of the pack is out of range");
-		return;
-	}
-	NoiseMapConfig loaded;
-	std::string error;
-	if (!preset::FromJson(source.generation, loaded, error)) {
-		packs.ReportError("Generation parameters: " + error);
-		return;
-	}
-	ApplyConfig(loaded);
-	GoToMap(source.worldOrigin, camera);
-	packs.ReportLoaded();
-}
-
 void NoiseBasedGenerationSys::RequestErosion()
 {
 	pending.erode = true;
@@ -243,62 +230,16 @@ void NoiseBasedGenerationSys::RequestErosion()
 
 void NoiseBasedGenerationSys::ImGuiPresets(Camera& camera)
 {
-	std::string error;
-	switch (presets.ImGuiDraw()) {
-	case PresetPanel::Action::SAVE: {
-		const std::optional<glm::ivec2> offset = presetPosition ? std::optional<glm::ivec2>(PlaceOffset(camera)) : std::nullopt;
-		if (preset::Save(presets.SavePath(), config, offset, error)) {
-			presets.ReportSaved();
-		}
-		else {
-			presets.ReportError(error);
-		}
-		break;
-	}
-	case PresetPanel::Action::LOAD: {
-		NoiseMapConfig loaded;
-		std::optional<glm::ivec2> offset;
-		if (preset::Load(presets.LoadPath(), loaded, offset, error)) {
-			ApplyConfig(loaded);
-			if (presetPosition && offset) {
-				GoToMap(*offset, camera);
-			}
-			presets.ReportLoaded();
-		}
-		else {
-			presets.ReportError(error);
-		}
-		break;
-	}
-	case PresetPanel::Action::NONE:
-		break;
-	}
-	ImGui::Checkbox("Map position", &presetPosition);
-	ImGui::SetItemTooltip("Saving: the preset also keeps where the map lies (in the infinite world: the map under the camera).\n"
-		"Loading: a preset with a position moves the map there and the camera above it. Off = only the parameters");
-
-	ImGui::SeparatorText("Places");
-	const auto here = [&](const std::string& name) {
-		places::Place place;
-		place.name = name;
-		place.camera = camera.GetPosition() / renderSettings.modelScale;
-		place.yaw = camera.GetYaw();
-		place.pitch = camera.GetPitch();
-		place.mapOffset = PlaceOffset(camera);
-		return place;
-	};
-	if (const std::optional<places::Place> place = places.ImGuiDraw(here)) {
-		//As in GoToMap: the infinite world needs only the camera
+	WorldPresetsSection<NoiseMapConfig>::Actions actions;
+	actions.apply = [this](const NoiseMapConfig& loaded) { ApplyConfig(loaded); };
+	actions.goToMap = [this](glm::ivec2 offset, Camera& target) { GoToMap(offset, target); };
+	//As in GoToMap: the infinite world needs only the camera
+	actions.moveMap = [this](glm::ivec2 offset) {
 		if (!infiniteGeneration) {
-			MoveMap(place->mapOffset);
+			MoveMap(offset);
 		}
-		camera.SetView(place->camera * renderSettings.modelScale, place->yaw, place->pitch);
-	}
-
-	ImGui::SeparatorText("Export packs");
-	if (const std::optional<exportpack::PackSource> source = packs.ImGuiDraw()) {
-		LoadPack(*source, camera);
-	}
+	};
+	presetsSection.ImGuiDraw(camera, config, PlaceOffset(camera), renderSettings.modelScale, actions);
 }
 
 void NoiseBasedGenerationSys::ApplyConfig(const NoiseMapConfig& loaded)
@@ -308,8 +249,11 @@ void NoiseBasedGenerationSys::ApplyConfig(const NoiseMapConfig& loaded)
 	RequestNoise();
 }
 
-void NoiseBasedGenerationSys::Draw(Renderer& renderer, Camera& camera, LightSource& light)
+void NoiseBasedGenerationSys::Draw(RenderContext& context)
 {
+	Renderer& renderer = context.renderer;
+	Camera& camera = context.camera;
+	LightSource& light = context.light;
 	labels.Clear();
 	if (chunksShown) {
 		chunks.Draw(renderer, camera, light, renderSettings);
@@ -394,7 +338,7 @@ void NoiseBasedGenerationSys::ImGuiDisplay()
 	utilities::TerrainDetailImGui(s.tessPixels);
 	if (infiniteGeneration) {
 		ImGui::SeparatorText("Infinite generation");
-		chunks.ImGuiDraw();
+		RenderPanels::ChunkWorldSettings(chunks);
 		return;
 	}
 	ImGui::SeparatorText("Partial map");
@@ -465,13 +409,13 @@ void NoiseBasedGenerationSys::ErosionImGui()
 	}
 }
 
-void NoiseBasedGenerationSys::ImGuiOutput()
+void NoiseBasedGenerationSys::ImGuiOutput(const Camera&)
 {
 	if (chunksShown) {
 		ImGui::Text("Last generation (GPU): %.2f ms (up to %d chunks of %dx%d)", lastGenerationMs, ChunkWorld::maxChunksPerFrame, ChunkWorld::chunkSize, ChunkWorld::chunkSize);
 		ImGui::Text("Chunks: %d drawn of %d in range, %d cached, %d waiting", chunks.GetVisibleCount(), chunks.GetInRangeCount(), chunks.GetCachedCount(), chunks.GetPendingCount());
 		ImGui::Text("Coarsest level in view: %d (1 sample per %d texels)", chunks.GetCoarsestLevel(), 1 << chunks.GetCoarsestLevel());
-		chunks.ImGuiUpdateTimes();
+		RenderPanels::ChunkWorldUpdateTimes(chunks);
 		return;
 	}
 	ImGui::Text("Last generation (GPU): %.2f ms (%dx%d)", lastGenerationMs, view.GetMapWidth(), view.GetMapHeight());

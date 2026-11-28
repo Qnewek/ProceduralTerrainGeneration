@@ -43,8 +43,6 @@ public:
 
 	//Binds the arrays to albedoUnit / detailUnit and the parameters to blockBinding, uploading them if they changed
 	void Bind();
-	//Section "Terrain materials" in ImGui: loaded textures and display parameters
-	void ImGuiDraw();
 
 	const std::vector<TerrainMaterial>& GetMaterials() const { return materials; }
 	//Texture folders, repeats (with the current "Texture scale") and fallback colors of every material, for the export pack
@@ -60,6 +58,9 @@ public:
 	static constexpr int maxMaterials = 16;
 
 private:
+	//The "Materials" tab (RenderPanels::MaterialSettings) edits the display parameters
+	friend struct RenderPanels;
+
 	//Mirrors the std140 block TerrainMaterialBlock in materials.glsl
 	struct Block {
 		glm::vec4 params[maxMaterials];		//x = 1 / tileSize, y = cliff material, z = grass (share of the grass density)
@@ -86,7 +87,7 @@ private:
 	GLuint albedoArray = 0, detailArray = 0, blockBuffer = 0;
 	int layerSize = 0;
 
-	//Display parameters, edited in ImGuiDraw
+	//Display parameters, edited by RenderPanels::MaterialSettings (a change sets blockOutdated)
 	int previewMaterial = 0;		//material drawn everywhere in the TEXTURED mode, until biomes choose materials
 	float textureScale = 1.0f;		//multiplies tileSize of every material
 	float normalStrength = 1.0f;	//0 = flat, 1 = normal maps as authored

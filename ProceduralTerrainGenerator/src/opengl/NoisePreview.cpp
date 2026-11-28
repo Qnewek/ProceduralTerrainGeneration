@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <iostream>
 
-#include "imgui.h"
 
 #include "GpuBindings.h"
 
@@ -50,17 +49,4 @@ void NoisePreview::Generate(GpuHeightGenerator& gpu, const noise::NoiseConfigPar
 	//ImGui samples the result when it draws
 	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
 	shader->Unbind();
-}
-
-void NoisePreview::ImGuiDraw() const
-{
-	if (!colors) {
-		return;
-	}
-	//As wide as the panel, but not taller than maxDrawHeight, so the noise settings below stay in view
-	const float aspect = static_cast<float>(colors->GetHeight()) / colors->GetWidth();
-	const float width = std::min(ImGui::GetContentRegionAvail().x, maxDrawHeight / aspect);
-	const float height = width * aspect;
-	ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(colors->GetID())), ImVec2(width, height));
-	ImGui::TextDisabled("black = -1, gray = 0, white = 1");
 }
