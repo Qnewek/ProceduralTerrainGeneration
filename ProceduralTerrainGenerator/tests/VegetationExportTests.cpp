@@ -722,3 +722,67 @@ TEST_CASE("Plants: none on a map with pixels below 1 cm")
 	world.input.limit = vegexport::maxMapInstances;
 	CHECK(vegexport::PlaceMapLimited(world.height, {}, world.ids, world.input).placed.empty());
 }
+
+TEST_CASE("ChunkMaps rowStride and slopeFromHeight match tightly packed finite-difference chunk")
+{
+	TestWorld world(160, 160);
+	world.surface.clear();
+	for (int y = 0; y < 160; y++) {
+		for (int x = 0; x < 160; x++) {
+			world.height.At(x, y) = 0.45f + 0.02f * std::sin(x * 0.08f) + 0.015f * std::cos(y * 0.09f);
+		}
+	}
+	const std::vector<vegetation::ModelInfo> infos = Infos(world.input);
+	vegetation::PlacementSettings settings = world.input.settings;
+	settings.chunkTexel = glm::ivec2(16, 16);
+	settings.chunkTexels = vegexport::chunkTexels;
+	settings.mapOrigin = glm::vec2(0.0f);
+	settings.worldUnitsPerTexel = 1.0f;
+	settings.heightScale = world.input.metresPerUnit;
+	settings.gradientUnitsPerMetre = 1.0f;
+
+	//Sub-window starting at (15, 15), size 131 x 131 (1-texel border inside [0..159])
+	constexpr int fx = 15, fy = 15, sz = vegexport::chunkTexels + 3;
+	std::vector<float> subHeight(static_cast<size_t>(sz) * sz);
+	std::vector<glm::vec4> subSurface(static_cast<size_t>(sz) * sz);
+	std::vector<int> subIds(static_cast<size_t>(sz) * sz);
+	for (int y = 0; y < sz; y++) {
+		for (int x = 0; x < sz; x++) {
+			const int mx = fx + x, my = fy + y;
+			const size_t to = static_cast<size_t>(y) * sz + x;
+			subHeight[to] = world.height.At(mx, my);
+			subIds[to] = world.ids.At(mx, my);
+			const float gx = (world.height.At(mx + 1, my) - world.height.At(mx - 1, my)) * 0.5f;
+			const float gy = (world.height.At(mx, my + 1) - world.height.At(mx, my - 1)) * 0.5f;
+			subSurface[to] = glm::vec4(gx, gy, 0.0f, 0.0f);
+		}
+	}
+	vegetation::ChunkMaps packed;
+	packed.size = sz;
+	packed.firstTexel = glm::vec2(fx, fy);
+	packed.height = subHeight.data();
+	packed.surface = subSurface.data();
+	packed.ids = subIds.data();
+
+	vegetation::ChunkMaps strided;
+	const size_t base = static_cast<size_t>(fy) * 160 + fx;
+	strided.size = sz;
+	strided.firstTexel = glm::vec2(fx, fy);
+	strided.height = world.height.Data() + base;
+	strided.ids = world.ids.Data() + base;
+	strided.rowStride = 160;
+	strided.slopeFromHeight = true;
+
+	std::vector<vegetation::Instance> expected, actual;
+	vegetation::PlaceChunk(packed, world.input.plants, infos, settings, expected);
+	vegetation::PlaceChunk(strided, world.input.plants, infos, settings, actual);
+	REQUIRE(actual.size() == expected.size());
+	REQUIRE_FALSE(actual.empty());
+	for (size_t i = 0; i < expected.size(); i++) {
+		CHECK(actual[i].position == expected[i].position);
+		CHECK(actual[i].scale == expected[i].scale);
+		CHECK(actual[i].yaw == expected[i].yaw);
+		CHECK(actual[i].model == expected[i].model);
+		CHECK(actual[i].variant == expected[i].variant);
+	}
+}

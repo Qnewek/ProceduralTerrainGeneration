@@ -48,8 +48,8 @@ namespace vegetation
 		Layer layer = Layer::TREES;
 	};
 
-	//Maps of one chunk: size x size texels, row-major, texel t lies at firstTexel + t * step of the placement grid (metres). TerrainGen:
-	//step 1, or 2^L for a coarser chunk sampling every 2^L-th map texel; a map of the real world: its pixel size
+	//Maps of one chunk: size x size texels, row-major with rowStride elements per row (0 = size), texel t lies at firstTexel + t * step
+	//of the placement grid (metres). TerrainGen: step 1, or 2^L for a coarser chunk sampling every 2^L-th map texel; a map of the real world: its pixel size
 	struct ChunkMaps {
 		int size = 0;
 		glm::vec2 firstTexel = glm::vec2(0.0f);
@@ -57,6 +57,8 @@ namespace vegetation
 		const float* height = nullptr;
 		const glm::vec4* surface = nullptr;		//xy = height gradient per world unit (GpuSurfacePass)
 		const int* ids = nullptr;				//biome ids
+		int rowStride = 0;						//0 = size (tightly packed chunk)
+		bool slopeFromHeight = false;			//true = central finite-difference gradient from height (requires 1-texel border around chunk)
 	};
 
 	struct PlacementSettings {

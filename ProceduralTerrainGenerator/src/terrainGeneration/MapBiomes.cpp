@@ -13,6 +13,7 @@
 #include "glm/gtc/packing.hpp"
 
 #include "GenerationJob.h"
+#include "GridOps.h"
 #include "Preset.h"
 
 namespace mapbiomes {
@@ -81,67 +82,37 @@ namespace mapbiomes {
 			}
 		}
 
-		//Runs line(i) for i in [0, count) on all cores; lines must not share data
-		template<typename Line>
-		void ForEachLine(int count, const Line& line)
-		{
-			std::vector<int> indices(static_cast<size_t>(count));
-			std::iota(indices.begin(), indices.end(), 0);
-			std::for_each(std::execution::par, indices.begin(), indices.end(), line);
-		}
-
-		//Columns are handled in blocks copied to contiguous memory: walking a column of a large map directly misses the cache on every texel
-		constexpr int columnBlock = 16;
-
-		//Runs column(block, x, count) on all cores for blocks of columnBlock columns, each block given as count columns of height values
-		//one after another (column c of the block = map column x + c); what the function leaves in the block goes to target
-		template<typename Column>
-		void ForEachColumnBlock(const HeightField& source, HeightField& target, const Column& column)
-		{
-			const int width = source.GetWidth(), height = source.GetHeight();
-			ForEachLine((width + columnBlock - 1) / columnBlock, [&](int b) {
-				const int x = b * columnBlock;
-				const int count = std::min(columnBlock, width - x);
-				std::vector<float> block(static_cast<size_t>(count) * height);
-				for (int y = 0; y < height; y++) {
-					for (int c = 0; c < count; c++) {
-						block[static_cast<size_t>(c) * height + y] = source.At(x + c, y);
-					}
-				}
-				column(block.data(), count);
-				for (int y = 0; y < height; y++) {
-					for (int c = 0; c < count; c++) {
-						target.At(x + c, y) = block[static_cast<size_t>(c) * height + y];
-					}
-				}
-			});
-		}
-
 		//Squared Euclidean distance to the nearest texel with value 0, in metres squared; infinite where there is none
 		void SquaredDistance(HeightField& squared, glm::dvec2 pixelMetres, const std::atomic<bool>* cancel)
 		{
 			const int width = squared.GetWidth(), height = squared.GetHeight();
-			ForEachLine(height, [&](int y) {
+			gridops::ForEachRowChunk(height, [&](int begin, int end) {
 				if (IsCancelled(cancel)) {
 					return;
 				}
 				std::vector<int> v(width);
 				std::vector<double> z(static_cast<size_t>(width) + 1), f(width);
-				SquaredDistanceLine(squared.Data() + static_cast<size_t>(y) * width, width, 1, pixelMetres.x, v, z, f);
+				for (int y = begin; y < end; y++) {
+					if (IsCancelled(cancel)) {
+						return;
+					}
+					SquaredDistanceLine(squared.Data() + static_cast<size_t>(y) * width, width, 1, pixelMetres.x, v, z, f);
+				}
 			});
 			if (IsCancelled(cancel)) {
 				return;
 			}
-			ForEachColumnBlock(squared, squared, [&](float* block, int count) {
-				if (IsCancelled(cancel)) {
-					return;
-				}
-				std::vector<int> v(height);
-				std::vector<double> z(static_cast<size_t>(height) + 1), f(height);
-				for (int c = 0; c < count; c++) {
-					SquaredDistanceLine(block + static_cast<size_t>(c) * height, height, 1, pixelMetres.y, v, z, f);
-				}
-			});
+			struct DistScratch {
+				std::vector<int> v;
+				std::vector<double> z, f;
+			};
+			gridops::ForEachColumnBlock(squared, squared, cancel,
+				[height] { return DistScratch{ std::vector<int>(height), std::vector<double>(static_cast<size_t>(height) + 1), std::vector<double>(height) }; },
+				[&](float* block, int count, DistScratch& s) {
+					for (int c = 0; c < count; c++) {
+						SquaredDistanceLine(block + static_cast<size_t>(c) * height, height, 1, pixelMetres.y, s.v, s.z, s.f);
+					}
+				});
 		}
 
 		//Largest (or smallest) value within +-radius samples of every sample along a line, with a monotonic queue
@@ -237,35 +208,41 @@ namespace mapbiomes {
 		const int ry = std::max(1, static_cast<int>(std::lround(radiusMetres / pixelMetres.y)));
 		HeightField highest(width, height), lowest(width, height);
 		//Rows, then columns of the row results
-		ForEachLine(height, [&](int y) {
+		gridops::ForEachRowChunk(height, [&](int begin, int end) {
 			if (IsCancelled(cancel)) {
 				return;
 			}
 			std::vector<int> queue(static_cast<size_t>(width));
-			const size_t row = static_cast<size_t>(y) * width;
-			SlidingExtreme(metres.Data() + row, highest.Data() + row, width, 1, rx, true, queue);
-			SlidingExtreme(metres.Data() + row, lowest.Data() + row, width, 1, rx, false, queue);
+			for (int y = begin; y < end; y++) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
+				const size_t row = static_cast<size_t>(y) * width;
+				SlidingExtreme(metres.Data() + row, highest.Data() + row, width, 1, rx, true, queue);
+				SlidingExtreme(metres.Data() + row, lowest.Data() + row, width, 1, rx, false, queue);
+			}
 		});
 		if (IsCancelled(cancel)) {
 			return {};
 		}
+		struct ReliefScratch {
+			std::vector<int> queue;
+			std::vector<float> line;
+		};
 		for (const bool largest : { true, false }) {
 			if (IsCancelled(cancel)) {
 				return {};
 			}
 			HeightField& rows = largest ? highest : lowest;
-			ForEachColumnBlock(rows, rows, [&](float* block, int count) {
-				if (IsCancelled(cancel)) {
-					return;
-				}
-				std::vector<int> queue(static_cast<size_t>(height));
-				std::vector<float> line(static_cast<size_t>(height));
-				for (int c = 0; c < count; c++) {
-					float* column = block + static_cast<size_t>(c) * height;
-					SlidingExtreme(column, line.data(), height, 1, ry, largest, queue);
-					std::copy(line.begin(), line.end(), column);
-				}
-			});
+			gridops::ForEachColumnBlock(rows, rows, cancel,
+				[height] { return ReliefScratch{ std::vector<int>(static_cast<size_t>(height)), std::vector<float>(static_cast<size_t>(height)) }; },
+				[&](float* block, int count, ReliefScratch& s) {
+					for (int c = 0; c < count; c++) {
+						float* column = block + static_cast<size_t>(c) * height;
+						SlidingExtreme(column, s.line.data(), height, 1, ry, largest, s.queue);
+						std::copy(s.line.begin(), s.line.end(), column);
+					}
+				});
 		}
 		if (IsCancelled(cancel)) {
 			return {};

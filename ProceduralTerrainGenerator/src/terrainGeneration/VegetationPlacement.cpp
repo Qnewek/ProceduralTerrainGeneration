@@ -41,10 +41,11 @@ namespace vegetation
 			if (maps.size == 1) {
 				return maps.height[0];
 			}
+			const size_t stride = static_cast<size_t>(maps.rowStride > 0 ? maps.rowStride : maps.size);
 			const glm::vec2 clamped = glm::clamp(p, glm::vec2(0.0f), glm::vec2(static_cast<float>(maps.size - 1)));
 			const glm::ivec2 a = glm::min(glm::ivec2(glm::floor(clamped)), glm::ivec2(maps.size - 2));
 			const glm::vec2 f = clamped - glm::vec2(a);
-			auto at = [&](int x, int y) { return maps.height[static_cast<size_t>(y) * maps.size + x]; };
+			auto at = [&](int x, int y) { return maps.height[static_cast<size_t>(y) * stride + x]; };
 			return (at(a.x, a.y) * (1.0f - f.x) + at(a.x + 1, a.y) * f.x) * (1.0f - f.y)
 				+ (at(a.x, a.y + 1) * (1.0f - f.x) + at(a.x + 1, a.y + 1) * f.x) * f.y;
 		}
@@ -149,10 +150,12 @@ namespace vegetation
 	void PlaceChunk(const ChunkMaps& maps, const PreparedPlants& plantsOf, const std::vector<ModelInfo>& models, const PlacementSettings& settings,
 		std::vector<Instance>& out)
 	{
-		if (!maps.height || !maps.surface || !maps.ids || maps.size < 2 || !(maps.step > 0.0f)) {
+		if (!maps.height || (!maps.surface && !maps.slopeFromHeight) || !maps.ids || maps.size < 2 || !(maps.step > 0.0f)) {
 			return;
 		}
+		const size_t stride = static_cast<size_t>(maps.rowStride > 0 ? maps.rowStride : maps.size);
 		const float step = maps.step;
+		const float inv2Step = 1.0f / (2.0f * step);
 		const float elevationWater = std::isnan(settings.elevationWater) ? settings.waterHeight : settings.elevationWater;
 		for (int layer = 0; layer < layerCount; layer++) {
 			if (!(settings.layerMask & (1u << layer))) {
@@ -172,7 +175,7 @@ namespace vegetation
 					const glm::vec2 texel = glm::vec2(cellTexel - settings.gridOrigin) + jitter;
 					const glm::vec2 local = (texel - maps.firstTexel) / step;
 					const glm::ivec2 nearest = glm::clamp(glm::ivec2(glm::floor(local + 0.5f)), glm::ivec2(0), glm::ivec2(maps.size - 1));
-					const size_t index = static_cast<size_t>(nearest.y) * maps.size + nearest.x;
+					const size_t index = static_cast<size_t>(nearest.y) * stride + nearest.x;
 					const int id = maps.ids[index];
 					if (id < 0 || id >= static_cast<int>(plantsOf.size()) || plantsOf[id][layer].empty()) {
 						continue;
@@ -186,8 +189,12 @@ namespace vegetation
 						continue;
 					}
 					const float elevation = biome::Elevation(height * settings.elevationScale + settings.elevationOffset, elevationWater);
-					const glm::vec4 surface = maps.surface[index];
-					const float slope = std::atan(glm::length(glm::vec2(surface)) * settings.heightScale) * 180.0f / pi;
+					const glm::vec2 gradient = maps.slopeFromHeight
+						? glm::vec2((maps.height[index + 1] - maps.height[index - 1]) * inv2Step,
+							(maps.height[index + stride] - maps.height[index - stride]) * inv2Step)
+						: glm::vec2(maps.surface[index]);
+					const float gradientLen = glm::length(gradient);
+					const float slope = std::atan(gradientLen * settings.heightScale) * 180.0f / pi;
 
 					//Pick at most one plant of this layer: each one that can grow here takes its share of [0, 1)
 					float cluster = -1.0f;	//computed when a plant needs it
@@ -231,7 +238,7 @@ namespace vegetation
 					const std::vector<float>& sink = models[chosen->model].sinkPerSlope;
 					if (instance.variant < static_cast<int>(sink.size())) {
 						const float metres = sink[static_cast<size_t>(instance.variant)] * instance.scale / unitsPerMetre;
-						instance.position.y -= metres * settings.gradientUnitsPerMetre * glm::length(glm::vec2(surface));
+						instance.position.y -= metres * settings.gradientUnitsPerMetre * gradientLen;
 					}
 					out.push_back(instance);
 				}

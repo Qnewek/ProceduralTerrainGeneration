@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <system_error>
 #include <unordered_map>
 
@@ -84,6 +85,7 @@ namespace vegetation
 		{
 			std::vector<uint32_t> remap(source.size(), UINT32_MAX);
 			vertices.clear();
+			vertices.reserve(std::min(source.size(), indices.size()));
 			for (uint32_t& index : indices) {
 				if (remap[index] == UINT32_MAX) {
 					remap[index] = static_cast<uint32_t>(vertices.size());
@@ -143,6 +145,7 @@ namespace vegetation
 				}
 			}
 			std::unordered_map<uint32_t, uint32_t> pieceOfRoot;
+			pieceOfRoot.reserve(std::min<size_t>(triangleCount, part.vertices.size()));
 			std::vector<std::vector<uint32_t>> pieces;
 			for (size_t t = 0; t < triangleCount; t++) {
 				const uint32_t root = Find(parent, part.indices[t * 3]);
@@ -173,10 +176,17 @@ namespace vegetation
 		//Indices of these triangles of a part
 		std::vector<uint32_t> TriangleIndices(const SourcePart& part, const std::vector<std::vector<uint32_t>>& pieces, const std::vector<uint32_t>& order, size_t count)
 		{
+			size_t totalTris = 0;
+			for (size_t i = 0; i < count; i++) {
+				totalTris += pieces[order[i]].size();
+			}
 			std::vector<uint32_t> indices;
+			indices.reserve(totalTris * 3);
 			for (size_t i = 0; i < count; i++) {
 				for (const uint32_t t : pieces[order[i]]) {
-					indices.insert(indices.end(), { part.indices[t * 3], part.indices[t * 3 + 1], part.indices[t * 3 + 2] });
+					indices.push_back(part.indices[t * 3]);
+					indices.push_back(part.indices[t * 3 + 1]);
+					indices.push_back(part.indices[t * 3 + 2]);
 				}
 			}
 			return indices;
@@ -292,6 +302,7 @@ namespace vegetation
 					SourcePart& part = model.parts[found->second];
 					const uint32_t first = static_cast<uint32_t>(part.vertices.size());
 					const size_t count = positions->count;
+					part.vertices.reserve(part.vertices.size() + count);
 
 					std::vector<float> values(count * 3);
 					cgltf_accessor_unpack_floats(positions, values.data(), values.size());
@@ -320,6 +331,7 @@ namespace vegetation
 					}
 					const size_t indexStart = part.indices.size();
 					if (primitive.indices) {
+						part.indices.reserve(part.indices.size() + primitive.indices->count);
 						for (cgltf_size i = 0; i + 2 < primitive.indices->count; i += 3) {
 							const cgltf_size a = cgltf_accessor_read_index(primitive.indices, i);
 							const cgltf_size b = cgltf_accessor_read_index(primitive.indices, i + 1);
@@ -332,6 +344,7 @@ namespace vegetation
 						}
 					}
 					else {
+						part.indices.reserve(part.indices.size() + count);
 						for (size_t i = 0; i + 2 < count; i += 3) {
 							part.indices.push_back(first + static_cast<uint32_t>(i));
 							part.indices.push_back(first + static_cast<uint32_t>(i + 1));
@@ -380,7 +393,9 @@ namespace vegetation
 					continue;
 				}
 				const uint32_t first = static_cast<uint32_t>(found->vertices.size());
+				found->vertices.reserve(found->vertices.size() + part.vertices.size());
 				found->vertices.insert(found->vertices.end(), part.vertices.begin(), part.vertices.end());
+				found->indices.reserve(found->indices.size() + part.indices.size());
 				for (const uint32_t index : part.indices) {
 					found->indices.push_back(first + index);
 				}
@@ -750,6 +765,104 @@ namespace vegetation
 		return sinks;
 	}
 
+	namespace {
+		void SimplifySurfaceWithPieces(const SourcePart& part, const std::vector<std::vector<uint32_t>>& pieces, size_t targetTriangles,
+			std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
+		{
+			const size_t triangleCount = part.indices.size() / 3;
+			const size_t targetIndices = targetTriangles * 3;
+			const size_t acceptable = targetIndices * overTarget / 2;
+
+			std::vector<uint32_t> result;
+			if (pieces.size() < manyPieces) {
+				result = Collapse(part, part.indices, targetIndices);
+				//Collapses stop at the error limit or at UV seams: collapse across the seams (the texture stretches a little there),
+				//and only then cluster vertices, which can cut away thin parts such as the bottom of a trunk
+				if (result.size() > acceptable) {
+					result = Collapse(part, part.indices, targetIndices, meshopt_SimplifyPermissive);
+				}
+				if (result.size() > acceptable) {
+					result.resize(part.indices.size());
+					float error = 0.0f;
+					result.resize(meshopt_simplifySloppy(result.data(), part.indices.data(), part.indices.size(), &part.vertices[0].position.x,
+						part.vertices.size(), sizeof(Vertex), targetIndices, FLT_MAX, &error));
+				}
+			}
+			else {
+				//Largest pieces first; the smallest (twigs) go first when thinning out
+				std::vector<float> size(pieces.size());
+				for (size_t i = 0; i < pieces.size(); i++) {
+					glm::vec3 low, high;
+					PieceBounds(part, pieces[i], low, high);
+					size[i] = glm::length(high - low);
+				}
+				std::vector<uint32_t> order(pieces.size());
+				std::iota(order.begin(), order.end(), 0u);
+				std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return size[a] > size[b]; });
+				size_t kept = pieces.size();
+				size_t keptTriangles = triangleCount;
+				while (kept > 1 && keptTriangles > keptOverTarget * targetTriangles) {
+					kept--;
+					keptTriangles -= pieces[order[kept]].size();
+				}
+				result = Collapse(part, TriangleIndices(part, pieces, order, kept), targetIndices);
+				while (result.size() > acceptable && kept > 1) {
+					kept = std::max<size_t>(kept * 3 / 4, 1);
+					result = Collapse(part, TriangleIndices(part, pieces, order, kept), targetIndices);
+				}
+			}
+			CopyOptimized(part.vertices, std::move(result), vertices, indices);
+		}
+
+		void SimplifyCardsWithPieces(const SourcePart& part, const std::vector<std::vector<uint32_t>>& pieces, size_t targetTriangles,
+			std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
+		{
+			const size_t triangleCount = part.indices.size() / 3;
+			//Too few pieces to drop some evenly (one big mesh): simplify it as a surface instead
+			if (pieces.size() < manyPieces) {
+				SimplifySurfaceWithPieces(part, pieces, targetTriangles, vertices, indices);
+				return;
+			}
+
+			std::vector<uint32_t> order(pieces.size());
+			std::iota(order.begin(), order.end(), 0u);
+			std::sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return Hash(a) < Hash(b); });
+			std::vector<uint32_t> kept;
+			kept.reserve(pieces.size());
+			size_t keptTriangles = 0;
+			for (const uint32_t piece : order) {
+				if (keptTriangles >= targetTriangles) {
+					break;
+				}
+				kept.push_back(piece);
+				keptTriangles += pieces[piece].size();
+			}
+			//Area grows with the square of the scale
+			const float scale = std::min(std::sqrt(static_cast<float>(triangleCount) / static_cast<float>(std::max<size_t>(keptTriangles, 1))), maxCardScale);
+
+			std::vector<Vertex> scaled = part.vertices;
+			std::vector<char> done(part.vertices.size(), 0);
+			std::vector<uint32_t> result;
+			result.reserve(keptTriangles * 3);
+			for (const uint32_t piece : kept) {
+				glm::vec3 low, high;
+				PieceBounds(part, pieces[piece], low, high);
+				const glm::vec3 center = (low + high) / 2.0f;
+				for (const uint32_t t : pieces[piece]) {
+					for (int k = 0; k < 3; k++) {
+						const uint32_t index = part.indices[t * 3 + k];
+						if (!done[index]) {
+							scaled[index].position = center + (part.vertices[index].position - center) * scale;
+							done[index] = 1;
+						}
+						result.push_back(index);
+					}
+				}
+			}
+			CopyOptimized(scaled, std::move(result), vertices, indices);
+		}
+	}
+
 	void SimplifySurface(const SourcePart& part, size_t targetTriangles, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
 	{
 		const size_t triangleCount = part.indices.size() / 3;
@@ -763,49 +876,7 @@ namespace vegetation
 			CopyOptimized(part.vertices, part.indices, vertices, indices);
 			return;
 		}
-		const size_t targetIndices = targetTriangles * 3;
-		const size_t acceptable = targetIndices * overTarget / 2;
-		const std::vector<std::vector<uint32_t>> pieces = Pieces(part);
-
-		std::vector<uint32_t> result;
-		if (pieces.size() < manyPieces) {
-			result = Collapse(part, part.indices, targetIndices);
-			//Collapses stop at the error limit or at UV seams: collapse across the seams (the texture stretches a little there),
-			//and only then cluster vertices, which can cut away thin parts such as the bottom of a trunk
-			if (result.size() > acceptable) {
-				result = Collapse(part, part.indices, targetIndices, meshopt_SimplifyPermissive);
-			}
-			if (result.size() > acceptable) {
-				result.resize(part.indices.size());
-				float error = 0.0f;
-				result.resize(meshopt_simplifySloppy(result.data(), part.indices.data(), part.indices.size(), &part.vertices[0].position.x,
-					part.vertices.size(), sizeof(Vertex), targetIndices, FLT_MAX, &error));
-			}
-		}
-		else {
-			//Largest pieces first; the smallest (twigs) go first when thinning out
-			std::vector<float> size(pieces.size());
-			for (size_t i = 0; i < pieces.size(); i++) {
-				glm::vec3 low, high;
-				PieceBounds(part, pieces[i], low, high);
-				size[i] = glm::length(high - low);
-			}
-			std::vector<uint32_t> order(pieces.size());
-			std::iota(order.begin(), order.end(), 0u);
-			std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return size[a] > size[b]; });
-			size_t kept = pieces.size();
-			size_t keptTriangles = triangleCount;
-			while (kept > 1 && keptTriangles > keptOverTarget * targetTriangles) {
-				kept--;
-				keptTriangles -= pieces[order[kept]].size();
-			}
-			result = Collapse(part, TriangleIndices(part, pieces, order, kept), targetIndices);
-			while (result.size() > acceptable && kept > 1) {
-				kept = std::max<size_t>(kept * 3 / 4, 1);
-				result = Collapse(part, TriangleIndices(part, pieces, order, kept), targetIndices);
-			}
-		}
-		CopyOptimized(part.vertices, std::move(result), vertices, indices);
+		SimplifySurfaceWithPieces(part, Pieces(part), targetTriangles, vertices, indices);
 	}
 
 	void SimplifyCards(const SourcePart& part, size_t targetTriangles, std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
@@ -815,47 +886,7 @@ namespace vegetation
 			CopyOptimized(part.vertices, part.indices, vertices, indices);
 			return;
 		}
-		const std::vector<std::vector<uint32_t>> pieces = Pieces(part);
-		//Too few pieces to drop some evenly (one big mesh): simplify it as a surface instead
-		if (pieces.size() < manyPieces) {
-			SimplifySurface(part, targetTriangles, vertices, indices);
-			return;
-		}
-
-		std::vector<uint32_t> order(pieces.size());
-		std::iota(order.begin(), order.end(), 0u);
-		std::sort(order.begin(), order.end(), [](uint32_t a, uint32_t b) { return Hash(a) < Hash(b); });
-		std::vector<uint32_t> kept;
-		size_t keptTriangles = 0;
-		for (const uint32_t piece : order) {
-			if (keptTriangles >= targetTriangles) {
-				break;
-			}
-			kept.push_back(piece);
-			keptTriangles += pieces[piece].size();
-		}
-		//Area grows with the square of the scale
-		const float scale = std::min(std::sqrt(static_cast<float>(triangleCount) / static_cast<float>(std::max<size_t>(keptTriangles, 1))), maxCardScale);
-
-		std::vector<Vertex> scaled = part.vertices;
-		std::vector<char> done(part.vertices.size(), 0);
-		std::vector<uint32_t> result;
-		for (const uint32_t piece : kept) {
-			glm::vec3 low, high;
-			PieceBounds(part, pieces[piece], low, high);
-			const glm::vec3 center = (low + high) / 2.0f;
-			for (const uint32_t t : pieces[piece]) {
-				for (int k = 0; k < 3; k++) {
-					const uint32_t index = part.indices[t * 3 + k];
-					if (!done[index]) {
-						scaled[index].position = center + (part.vertices[index].position - center) * scale;
-						done[index] = 1;
-					}
-					result.push_back(index);
-				}
-			}
-		}
-		CopyOptimized(scaled, std::move(result), vertices, indices);
+		SimplifyCardsWithPieces(part, Pieces(part), targetTriangles, vertices, indices);
 	}
 
 	ModelMesh BuildLods(const std::vector<Material>& materials, const std::vector<SourceModel>& variants, const std::vector<uint32_t>& targetTriangles)
@@ -875,9 +906,12 @@ namespace vegetation
 			const size_t surfaceTriangles = variant.sourceTriangles - foliageTriangles;
 			//Triangles of each part in the previous level, so a level never grows
 			std::vector<size_t> previous;
+			previous.reserve(model.parts.size());
 			for (const SourcePart& part : model.parts) {
 				previous.push_back(part.indices.size() / 3);
 			}
+			//Compute connected pieces once per source part instead of repeating Pieces(part) for every LOD
+			std::vector<std::optional<std::vector<std::vector<uint32_t>>>> partPieces(model.parts.size());
 
 			for (const uint32_t target : targetTriangles) {
 				//Budget of each kind: foliage at least foliageShare, but never more than it has; the rest for surfaces
@@ -893,6 +927,7 @@ namespace vegetation
 				}
 
 				Lod lod;
+				lod.parts.reserve(model.parts.size());
 				for (size_t p = 0; p < model.parts.size(); p++) {
 					const SourcePart& part = model.parts[p];
 					if (part.indices.empty()) {
@@ -901,16 +936,34 @@ namespace vegetation
 					const bool foliage = materials[part.material].foliage;
 					const double budget = foliage ? foliageBudget : surfaceBudget;
 					const double kindTriangles = static_cast<double>(foliage ? foliageTriangles : surfaceTriangles);
-					const size_t share = static_cast<size_t>(std::llround(budget * static_cast<double>(part.indices.size() / 3) / kindTriangles));
+					const size_t triangleCount = part.indices.size() / 3;
+					const size_t share = static_cast<size_t>(std::llround(budget * static_cast<double>(triangleCount) / kindTriangles));
 					//At least 4 triangles, but never more than the previous level (a part may have fewer than 4)
 					const size_t partTarget = std::min(std::max<size_t>(share, 4), previous[p]);
 					std::vector<Vertex> vertices;
 					std::vector<uint32_t> indices;
 					if (foliage) {
-						SimplifyCards(part, partTarget, vertices, indices);
+						if (triangleCount <= partTarget) {
+							CopyOptimized(part.vertices, part.indices, vertices, indices);
+						}
+						else {
+							if (!partPieces[p]) {
+								partPieces[p] = Pieces(part);
+							}
+							SimplifyCardsWithPieces(part, *partPieces[p], partTarget, vertices, indices);
+						}
 					}
 					else {
-						SimplifySurface(part, partTarget, vertices, indices);
+						const size_t clampedTarget = std::max<size_t>(partTarget, 1);
+						if (triangleCount <= clampedTarget) {
+							CopyOptimized(part.vertices, part.indices, vertices, indices);
+						}
+						else {
+							if (!partPieces[p]) {
+								partPieces[p] = Pieces(part);
+							}
+							SimplifySurfaceWithPieces(part, *partPieces[p], clampedTarget, vertices, indices);
+						}
 					}
 					if (indices.empty()) {
 						continue;
@@ -921,6 +974,7 @@ namespace vegetation
 					range.material = part.material;
 					range.firstIndex = static_cast<uint32_t>(mesh.indices.size());
 					range.indexCount = static_cast<uint32_t>(indices.size());
+					mesh.indices.reserve(mesh.indices.size() + indices.size());
 					for (const uint32_t index : indices) {
 						mesh.indices.push_back(base + index);
 					}

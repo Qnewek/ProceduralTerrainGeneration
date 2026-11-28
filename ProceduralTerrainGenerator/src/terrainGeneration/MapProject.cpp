@@ -1,12 +1,13 @@
 #include "MapProject.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
-#include <iterator>
 #include <limits>
+#include <system_error>
 
 #include <nlohmann/json.hpp>
 #include <zlib.h>
@@ -88,15 +89,25 @@ namespace mapproject {
 			return std::all_of(map.Data(), map.Data() + map.Size(), [](float v) { return std::isfinite(v); });
 		}
 
-		//Byte k of every float goes to plane k: bytes of the sign and exponent repeat a lot over a smooth map
+		//Byte k of every float goes to plane k: bytes of the sign and exponent repeat a lot over a smooth map; blocked to stay L1-resident
 		std::vector<uint8_t> SplitPlanes(const HeightField& map)
 		{
 			const size_t count = map.Size();
 			const uint8_t* bytes = reinterpret_cast<const uint8_t*>(map.Data());
 			std::vector<uint8_t> planes(count * sizeof(float));
-			for (size_t i = 0; i < count; i++) {
+			constexpr size_t block = 4096;
+			std::array<uint8_t, block * 4> tile;
+			for (size_t base = 0; base < count; base += block) {
+				const size_t n = std::min(block, count - base);
+				const uint8_t* src = bytes + base * sizeof(float);
+				for (size_t i = 0; i < n; i++) {
+					tile[i] = src[i * 4];
+					tile[n + i] = src[i * 4 + 1];
+					tile[2 * n + i] = src[i * 4 + 2];
+					tile[3 * n + i] = src[i * 4 + 3];
+				}
 				for (size_t k = 0; k < sizeof(float); k++) {
-					planes[k * count + i] = bytes[i * sizeof(float) + k];
+					std::memcpy(planes.data() + k * count + base, tile.data() + k * n, n);
 				}
 			}
 			return planes;
@@ -106,9 +117,19 @@ namespace mapproject {
 		{
 			const size_t count = map.Size();
 			uint8_t* bytes = reinterpret_cast<uint8_t*>(map.Data());
-			for (size_t i = 0; i < count; i++) {
+			constexpr size_t block = 4096;
+			std::array<uint8_t, block * 4> tile;
+			for (size_t base = 0; base < count; base += block) {
+				const size_t n = std::min(block, count - base);
 				for (size_t k = 0; k < sizeof(float); k++) {
-					bytes[i * sizeof(float) + k] = planes[k * count + i];
+					std::memcpy(tile.data() + k * n, planes.data() + k * count + base, n);
+				}
+				uint8_t* dst = bytes + base * sizeof(float);
+				for (size_t i = 0; i < n; i++) {
+					dst[i * 4] = tile[i];
+					dst[i * 4 + 1] = tile[n + i];
+					dst[i * 4 + 2] = tile[2 * n + i];
+					dst[i * 4 + 3] = tile[3 * n + i];
 				}
 			}
 		}
@@ -549,15 +570,25 @@ namespace mapproject {
 			error = "Cancelled";
 			return false;
 		}
+		std::error_code ec;
+		const uintmax_t size = std::filesystem::file_size(path, ec);
 		std::ifstream file(path, std::ios::binary);
-		if (!file) {
+		if (ec || !file) {
 			error = "Cannot open the file";
 			return false;
 		}
-		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		if (file.bad()) {
-			error = "Cannot read the file";
+		if (size > static_cast<uintmax_t>(std::numeric_limits<size_t>::max())
+			|| size > static_cast<uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+			error = "The file is too large to read";
 			return false;
+		}
+		std::vector<uint8_t> bytes(static_cast<size_t>(size));
+		if (size > 0) {
+			file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			if (!file) {
+				error = "Cannot read the file";
+				return false;
+			}
 		}
 		return Deserialize(bytes.data(), bytes.size(), out, error, cancel);
 	}

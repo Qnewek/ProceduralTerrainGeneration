@@ -208,3 +208,36 @@ TEST_CASE("Unpack rejects damaged data")
 	std::memcpy(scale.data() + 12, &zero, sizeof(float));
 	CHECK(rejects(scale));
 }
+
+TEST_CASE("Scatter with spatial hash (>256 plants) stays deterministic and keeps spacing")
+{
+	placedplants::Brush brush = OakBrush(glm::vec2(60.0f), 250);
+	brush.radius = 55.0f;
+	brush.spacing = 3.0f;
+	brush.seed = 11;
+
+	placedplants::Layer a, b;
+	const size_t first = placedplants::Scatter(a, brush, glm::vec2(120.0f));
+	CHECK(first > 0);
+	brush.seed = 29;
+	const size_t second = placedplants::Scatter(a, brush, glm::vec2(120.0f));
+	CHECK(second > 0);
+	CHECK(a.plants.size() == first + second);
+
+	brush.seed = 11;
+	placedplants::Scatter(b, brush, glm::vec2(120.0f));
+	brush.seed = 29;
+	placedplants::Scatter(b, brush, glm::vec2(120.0f));
+	CHECK(a == b);
+
+	for (size_t i = 0; i < a.plants.size(); i++) {
+		const glm::vec2 p = a.plants[i].position;
+		CHECK(p.x >= 0.0f);
+		CHECK(p.y >= 0.0f);
+		CHECK(p.x <= 120.0f);
+		CHECK(p.y <= 120.0f);
+		for (size_t j = i + 1; j < a.plants.size(); j++) {
+			CHECK(glm::distance(p, a.plants[j].position) >= 3.0f - 1e-5f);
+		}
+	}
+}

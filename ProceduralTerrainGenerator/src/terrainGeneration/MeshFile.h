@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,9 @@ namespace meshfile {
 	//and nodes left with none
 	std::vector<unsigned char> EncodeGlb(const std::vector<Node>& nodes, const std::vector<Material>& materials, const std::string& generator,
 		std::string* error = nullptr);
+	//Streams binary glTF directly to disk (atomic write) without materializing the full GLB buffer in RAM
+	bool WriteGlb(const std::filesystem::path& path, const std::vector<Node>& nodes, const std::vector<Material>& materials,
+		const std::string& generator, std::string& error);
 
 	//OBJ text with one object ("o") per node holding all its primitives; texture coordinates have v flipped (OBJ counts v from the bottom
 	//of the image). Materials are not written

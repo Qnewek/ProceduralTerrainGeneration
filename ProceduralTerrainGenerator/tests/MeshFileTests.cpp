@@ -1,6 +1,8 @@
 #include "doctest/doctest.h"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 
@@ -153,4 +155,38 @@ TEST_CASE("EncodeGlb leaves error empty on valid input")
 	const std::vector<unsigned char> glb = meshfile::EncodeGlb({ { "terrain", { { &mesh, -1 } } } }, {}, "test", &error);
 	CHECK_FALSE(glb.empty());
 	CHECK(error == "previous");
+}
+
+TEST_CASE("WriteGlb streams identical valid GLB to disk")
+{
+	const terrainmesh::Mesh grid = SmallGrid();
+	const terrainmesh::Mesh quad = terrainmesh::Quad({ 0.0f, 0.0f }, { 3.0f, 2.0f }, 1.5f);
+	std::vector<meshfile::Material> materials(1);
+	materials[0].name = "terrain";
+	materials[0].texture = "alps.png";
+	const std::vector<meshfile::Node> nodes = { { "terrain", { { &grid, 0 } } }, { "quad", { { &quad, 0 } } } };
+
+	const std::vector<unsigned char> encoded = meshfile::EncodeGlb(nodes, materials, "test");
+	REQUIRE_FALSE(encoded.empty());
+
+	const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ptg_meshfile_tests";
+	std::filesystem::remove_all(folder);
+	const std::filesystem::path outPath = folder / "out.glb";
+	std::string error;
+	REQUIRE_MESSAGE(meshfile::WriteGlb(outPath, nodes, materials, "test", error), error);
+
+	{
+		std::ifstream file(outPath, std::ios::binary);
+		REQUIRE(file);
+		const std::vector<unsigned char> disk((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		CHECK(disk == encoded);
+	}
+
+	cgltf_options options{};
+	cgltf_data* data = nullptr;
+	REQUIRE(cgltf_parse_file(&options, outPath.string().c_str(), &data) == cgltf_result_success);
+	CHECK(cgltf_load_buffers(&options, data, outPath.string().c_str()) == cgltf_result_success);
+	CHECK(cgltf_validate(data) == cgltf_result_success);
+	cgltf_free(data);
+	std::filesystem::remove_all(folder);
 }

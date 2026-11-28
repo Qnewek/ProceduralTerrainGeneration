@@ -90,16 +90,34 @@ namespace sculpt {
 		if (area.z == 0) {
 			return;
 		}
-		const HeightField source = units;
-		auto at = [&](int x, int y) { return source.At(std::clamp(x, 0, size.x - 1), std::clamp(y, 0, size.y - 1)); };
 		const int spacing = SmoothSpacing(config.radius);
+		int patchMinX = 0, patchMinY = 0;
+		HeightField smoothPatch;
+		if (config.brush == Brush::SMOOTH) {
+			patchMinX = std::max(0, area.x - spacing);
+			patchMinY = std::max(0, area.y - spacing);
+			const int patchMaxX = std::min(size.x - 1, area.x + area.z - 1 + spacing);
+			const int patchMaxY = std::min(size.y - 1, area.y + area.w - 1 + spacing);
+			const int patchW = patchMaxX - patchMinX + 1;
+			const int patchH = patchMaxY - patchMinY + 1;
+			smoothPatch.Resize(patchW, patchH);
+			for (int y = 0; y < patchH; y++) {
+				const float* src = units.Data() + static_cast<size_t>(patchMinY + y) * size.x + patchMinX;
+				std::copy(src, src + patchW, smoothPatch.Data() + static_cast<size_t>(y) * patchW);
+			}
+		}
+		auto smoothAt = [&](int x, int y) {
+			const int cx = std::clamp(x, 0, size.x - 1) - patchMinX;
+			const int cy = std::clamp(y, 0, size.y - 1) - patchMinY;
+			return smoothPatch.At(cx, cy);
+		};
 		for (int y = area.y; y < area.y + area.w; y++) {
 			for (int x = area.x; x < area.x + area.z; x++) {
 				const float w = Falloff(glm::distance(glm::vec2(x, y), dab.center), config.radius, config.hardness);
 				if (w <= 0.0f) {
 					continue;
 				}
-				float h = source.At(x, y);
+				float h = config.brush == Brush::SMOOTH ? smoothPatch.At(x - patchMinX, y - patchMinY) : units.At(x, y);
 				switch (config.brush) {
 				case Brush::RAISE:
 					h += dab.amount * w;
@@ -114,7 +132,7 @@ namespace sculpt {
 					float sum = 0.0f;
 					for (int dy = -1; dy <= 1; dy++) {
 						for (int dx = -1; dx <= 1; dx++) {
-							sum += at(x + dx * spacing, y + dy * spacing);
+							sum += smoothAt(x + dx * spacing, y + dy * spacing);
 						}
 					}
 					h += (sum / 9.0f - h) * std::min(dab.amount * w, 1.0f);

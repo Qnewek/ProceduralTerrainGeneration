@@ -4,15 +4,14 @@
 #include <utility>
 #include <vector>
 
+#include "GridOps.h"
+
 namespace mapedit {
 	namespace {
-		//Box blur along one line of count values, step apart in data, the edge value repeated outside
-		void BlurLine(float* data, int count, size_t step, int radius, std::vector<float>& line)
+		//Box blur along one contiguous line of count values, the edge value repeated outside; src and dst may alias
+		void BlurLine(const float* src, float* dst, int count, int radius, std::vector<float>& line)
 		{
-			line.resize(count);
-			for (int i = 0; i < count; i++) {
-				line[i] = data[i * step];
-			}
+			line.assign(src, src + count);
 			auto at = [&](int i) { return static_cast<double>(line[std::clamp(i, 0, count - 1)]); };
 			double sum = 0.0;
 			for (int i = -radius; i <= radius; i++) {
@@ -20,7 +19,7 @@ namespace mapedit {
 			}
 			const double scale = 1.0 / (2.0 * radius + 1.0);
 			for (int i = 0; i < count; i++) {
-				data[i * step] = static_cast<float>(sum * scale);
+				dst[i] = static_cast<float>(sum * scale);
 				sum += at(i + radius + 1) - at(i - radius);
 			}
 		}
@@ -32,18 +31,30 @@ namespace mapedit {
 			return;
 		}
 		const int width = map.GetWidth(), height = map.GetHeight();
-		HeightField blurred = map;
-		std::vector<float> line;
-		for (int y = 0; y < height; y++) {
-			BlurLine(&blurred.At(0, y), width, 1, radius, line);
-		}
-		for (int x = 0; x < width; x++) {
-			BlurLine(&blurred.At(x, 0), height, static_cast<size_t>(width), radius, line);
-		}
+		HeightField blurred(width, height);
+		gridops::ForEachRowChunk(height, [&](int begin, int end) {
+			std::vector<float> line(static_cast<size_t>(width));
+			for (int y = begin; y < end; y++) {
+				const size_t row = static_cast<size_t>(y) * width;
+				BlurLine(map.Data() + row, blurred.Data() + row, width, radius, line);
+			}
+		});
+		gridops::ForEachColumnBlock(blurred, blurred, nullptr,
+			[height] { return std::vector<float>(static_cast<size_t>(height)); },
+			[&](float* block, int count, std::vector<float>& line) {
+				for (int c = 0; c < count; c++) {
+					float* column = block + static_cast<size_t>(c) * height;
+					BlurLine(column, column, height, radius, line);
+				}
+			});
 		const float s = std::min(strength, 1.0f);
-		for (size_t i = 0; i < map.Size(); i++) {
-			map[i] += (blurred[i] - map[i]) * s;
-		}
+		gridops::ForEachRowChunk(height, [&](int begin, int end) {
+			const size_t from = static_cast<size_t>(begin) * width;
+			const size_t to = static_cast<size_t>(end) * width;
+			for (size_t i = from; i < to; i++) {
+				map[i] += (blurred[i] - map[i]) * s;
+			}
+		});
 	}
 
 	void Rescale(HeightField& map, float factor, float offset)

@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "glm/gtc/matrix_transform.hpp"
@@ -171,5 +172,41 @@ TEST_CASE("Pick and TexelToWorld round trip in 3D and 2D")
 		const glm::vec3 outside = sculpt::TexelToWorld({ 60.0f, 12.0f }, 0.0f, heightScale, modelScale, size);
 		const glm::vec3 window = glm::project(outside, glm::mat4(1.0f), viewProjection, glm::vec4(viewport));
 		CHECK_FALSE(sculpt::PickTexel(glm::vec2(window), window.z, viewport, viewProjection, modelScale, size).has_value());
+	}
+}
+
+TEST_CASE("Smooth with local patch matches reference 5-tap stencil on corners, borders and interior")
+{
+	HeightField map(width, height);
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			map.At(x, y) = 0.25f + 0.01f * static_cast<float>((x * 7 + y * 13) % 29);
+		}
+	}
+	const HeightField original = map;
+	const sculpt::BrushConfig cfg = Config(sculpt::Brush::SMOOTH, 20.0f, 0.5f);
+	const int spacing = sculpt::SmoothSpacing(cfg.radius);
+
+	//Dab near corner (0, 0) plus interior dab (20, 12)
+	for (const glm::vec2 center : { glm::vec2(0.5f, 0.5f), glm::vec2(20.0f, 12.0f) }) {
+		HeightField work = original;
+		const sculpt::Dab dab = DabAt(center, 0.8f);
+		sculpt::Apply(work, cfg, dab);
+		for (int y = 0; y < height; y++) {
+			for (int x = 0; x < width; x++) {
+				const float w = sculpt::Falloff(glm::distance(glm::vec2(x, y), center), cfg.radius, cfg.hardness);
+				float expected = original.At(x, y);
+				if (w > 0.0f) {
+					float sum = 0.0f;
+					for (int dy = -1; dy <= 1; dy++) {
+						for (int dx = -1; dx <= 1; dx++) {
+							sum += original.At(std::clamp(x + dx * spacing, 0, width - 1), std::clamp(y + dy * spacing, 0, height - 1));
+						}
+					}
+					expected = std::clamp(expected + (sum / 9.0f - expected) * std::min(dab.amount * w, 1.0f), -dab.limit, dab.limit);
+				}
+				CHECK(work.At(x, y) == doctest::Approx(expected));
+			}
+		}
 	}
 }
