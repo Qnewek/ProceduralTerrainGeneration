@@ -506,7 +506,16 @@ std::vector<ChunkWorld::GroundChunk> ChunkWorld::GroundChunks(int coarsest, floa
 int ChunkWorld::BiomeAt(glm::vec2 position)
 {
 	if (!biomes) {
+		biomeRead.Cancel();
+		lastBiomeId = -1;
 		return -1;
+	}
+	if (biomeRead.Pending() && biomeRead.Ready()) {
+		biomeCopy.Resize(textureSize, textureSize);
+		if (biomeRead.Take(biomeCopy.Data(), biomeCopy.Size() * sizeof(int))) {
+			biomeCopyKey = biomeReadKey;
+			biomeCopyGeneration = biomeReadGeneration;
+		}
 	}
 	const glm::vec2 texelPosition = (position - mapOrigin) / TerrainView::worldUnitsPerTexel;
 	for (int level = 0; level <= maxLevel; level++) {
@@ -520,14 +529,17 @@ int ChunkWorld::BiomeAt(glm::vec2 position)
 			continue;
 		}
 		const Chunk& chunk = found->second;
-		if (biomeCopy.Empty() || biomeCopyKey != key || biomeCopyGeneration != chunk.generation) {
-			biomeCopy.Resize(textureSize, textureSize);
-			chunk.ids->Read(GL_RED_INTEGER, GL_INT, static_cast<int>(biomeCopy.Size() * sizeof(int)), biomeCopy.Data());
-			biomeCopyKey = key;
-			biomeCopyGeneration = chunk.generation;
+		if (!biomeCopy.Empty() && biomeCopyKey == key && biomeCopyGeneration == chunk.generation) {
+			const glm::ivec2 inChunk = sample - coord * chunkSize + 1;
+			lastBiomeId = biomeCopy.At(inChunk.x, inChunk.y);
+			return lastBiomeId;
 		}
-		const glm::ivec2 inChunk = sample - coord * chunkSize + 1;
-		return biomeCopy.At(inChunk.x, inChunk.y);
+		if (!biomeRead.Pending() || biomeReadKey != key || biomeReadGeneration != chunk.generation) {
+			biomeRead.StartTexture(*chunk.ids, GL_RED_INTEGER, GL_INT, static_cast<size_t>(textureSize) * textureSize * sizeof(int));
+			biomeReadKey = key;
+			biomeReadGeneration = chunk.generation;
+		}
+		return lastBiomeId;
 	}
 	return -1;
 }

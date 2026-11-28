@@ -6,6 +6,7 @@
 #include "glm/gtc/matrix_transform.hpp"
 #include "imgui.h"
 
+#include "AsyncRead.h"
 #include "CameraMath.h"
 
 namespace {
@@ -58,8 +59,31 @@ namespace {
 	}
 }
 
+void EditorCamera::Release()
+{
+	depthRead.reset();
+}
+
+void EditorCamera::PollDepthPick()
+{
+	if (!depthRead || !depthRead->Pending() || !depthRead->Ready()) {
+		return;
+	}
+	float depth = 1.0f;
+	if (!depthRead->Take(&depth, sizeof(float)) || drag == Drag::NONE || !(depth < 1.0f)) {
+		return;
+	}
+	const glm::vec3 world = glm::unProject(glm::vec3(pickPixel + 0.5f, depth), glm::mat4(1.0f), pickViewProjection, glm::vec4(pickViewport));
+	const float distance = glm::distance(world, pickCameraPos);
+	if (distance > 1e-3f) {
+		pivot = world;
+		pivotDistance = distance;
+	}
+}
+
 void EditorCamera::Update(GLFWwindow* window, Camera& camera, glm::ivec4 viewport, cameramath::FlatZoom* flat)
 {
+	PollDepthPick();
 	const bool down[3] = {
 		glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS,
 		glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS,
@@ -189,10 +213,14 @@ void EditorCamera::End(GLFWwindow* window, const Camera& camera)
 	}
 	drag = Drag::NONE;
 	pickPending = false;
+	if (depthRead) {
+		depthRead->Cancel();
+	}
 }
 
 void EditorCamera::AfterDraw(const Camera& camera, glm::ivec4 viewport)
 {
+	PollDepthPick();
 	if (!pickPending) {
 		return;
 	}
@@ -202,17 +230,15 @@ void EditorCamera::AfterDraw(const Camera& camera, glm::ivec4 viewport)
 	if (!Inside(pixel, viewport)) {
 		return;
 	}
-	float depth = 1.0f;
-	glReadPixels(static_cast<int>(pixel.x), static_cast<int>(pixel.y), 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
-	if (!(depth < 1.0f)) {
-		return;
+	if (!depthRead) {
+		depthRead = std::make_unique<AsyncRead>();
 	}
-	const glm::vec3 world = glm::unProject(glm::vec3(pixel + 0.5f, depth), glm::mat4(1.0f), camera.GetViewProjection(), glm::vec4(viewport));
-	const float distance = glm::distance(world, camera.GetPosition());
-	if (distance > 1e-3f) {
-		pivot = world;
-		pivotDistance = distance;
-	}
+	pickPixel = pixel;
+	pickViewport = viewport;
+	pickViewProjection = camera.GetViewProjection();
+	pickCameraPos = camera.GetPosition();
+	depthRead->StartPixels(glm::ivec2(static_cast<int>(pixel.x), static_cast<int>(pixel.y)), glm::ivec2(1, 1), GL_DEPTH_COMPONENT, GL_FLOAT,
+		sizeof(float));
 }
 
 void EditorCamera::ImGuiWheel(GLFWwindow* window, Camera& camera, glm::ivec4 viewport, cameramath::FlatZoom* flat)

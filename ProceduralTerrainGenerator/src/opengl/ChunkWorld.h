@@ -10,6 +10,7 @@
 
 #include "glm/glm.hpp"
 
+#include "AsyncRead.h"
 #include "Frustum.h"
 #include "GpuHeightGenerator.h"
 #include "GpuSurfacePass.h"
@@ -199,9 +200,12 @@ private:
 	//Distance up to which the last Plan visited chunks, a little past the view distance
 	float planRadius = 0.0f;
 
-	//Copy of the biome ids of one chunk on the CPU
+	//Copy of the biome ids of one chunk on the CPU (updated asynchronously via biomeRead)
 	BiomeMap biomeCopy;
 	uint64_t biomeCopyKey = 0, biomeCopyGeneration = 0;
+	AsyncRead biomeRead;
+	uint64_t biomeReadKey = 0, biomeReadGeneration = 0;
+	int lastBiomeId = -1;
 
 	GpuSurfacePass surfacePass;
 	FrameUniforms frameUniforms;

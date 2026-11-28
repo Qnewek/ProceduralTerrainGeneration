@@ -251,7 +251,7 @@ void MapImportSys::StartSaving(const std::filesystem::path& path)
 		project.placedPlants = placedPlants;
 		const float unit = metresPerUnit;
 		const uint64_t version = mapVersion;
-		saveJob.Start([project = std::move(project), path, unit, version]() mutable {
+		saveJob.Start([project = std::move(project), path, unit, version](const auto& cancel) mutable {
 			SaveResult result;
 			result.path = path;
 			result.version = version;
@@ -263,7 +263,7 @@ void MapImportSys::StartSaving(const std::filesystem::path& path)
 						(*m)[i] *= unit;
 					}
 				}
-				result.ok = mapproject::Save(path, project, result.error);
+				result.ok = mapproject::Save(path, project, result.error, cancel.get());
 			}
 			catch (const std::bad_alloc&) {
 				result.ok = false;
@@ -509,13 +509,13 @@ void MapImportSys::OpenProject(const std::filesystem::path& path)
 		return;
 	}
 	const uint64_t version = mapVersion;
-	projectJob.Start([path, version]() {
+	projectJob.Start([path, version](const auto& cancel) {
 		ProjectLoad result;
 		result.path = path;
 		result.version = version;
 		auto start = std::chrono::steady_clock::now();
 		try {
-			result.ok = mapproject::Load(path, result.project, result.error);
+			result.ok = mapproject::Load(path, result.project, result.error, cancel.get());
 			if (result.ok) {
 				result.metresPerUnit = ToUnits(result.project.working, result.project.original);
 			}

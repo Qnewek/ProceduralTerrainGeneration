@@ -7,7 +7,10 @@ layout(local_size_x = 64) in;
 
 struct Blade {
     vec4 positionHeight;    //xyz = base (world units before modelScale), w = height
-    vec4 data;              //x = facing angle, y = width, z = color (packUnorm4x8, a = random), w = lean
+    float angle;
+    float width;
+    uint color;             //packUnorm4x8(rgb, random)
+    float lean;
 };
 layout(std430, binding = 0) writeonly buffer Blades { Blade blades[]; };
 //DrawArraysIndirectCommand: count, instanceCount (the counter), first, baseInstance
@@ -67,7 +70,7 @@ void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint perRow = uint(regionSize.x * slots);
-    if (index >= perRow * uint(regionSize.y)) {
+    if (index >= perRow * uint(regionSize.y) || bladeCount >= capacity) {
         return;
     }
     int slot = int(index % uint(slots));
@@ -91,6 +94,13 @@ void main()
     }
 
     vec2 uv = ((mapPosition - vec2(firstTexel)) / float(step) + 0.5) / float(textureSize);
+    float rangeFade = 1.0 - smoothstep(0.8 * range, range, flatDistance);
+    float maxHeight = bladeHeight * 1.3 * rangeFade;
+    vec3 base = vec3(xz.x, texture(heightMap, uv).r * heightScale, xz.y);
+    if (maxHeight <= 0.0 || outsideFrustum(base + vec3(0.0, 0.5 * maxHeight, 0.0), maxHeight)) {
+        return;
+    }
+
     float share = 0.0, total = 0.0;
     vec3 color = vec3(0.0);
     for (int layer = 0; layer * 4 < materialCount; layer++) {
@@ -116,11 +126,11 @@ void main()
         return;
     }
 
-    float height = bladeHeight * mix(0.6, 1.3, random(state));
-    //Shorter towards the end of the range, so the grass ends without a line
-    height *= 1.0 - smoothstep(0.8 * range, range, flatDistance);
-    vec3 base = vec3(xz.x, texture(heightMap, uv).r * heightScale, xz.y);
+    float height = bladeHeight * mix(0.6, 1.3, random(state)) * rangeFade;
     if (height <= 0.0 || outsideFrustum(base + vec3(0.0, 0.5 * height, 0.0), height)) {
+        return;
+    }
+    if (bladeCount >= capacity) {
         return;
     }
     uint slotIndex = atomicAdd(bladeCount, 1u);
@@ -130,7 +140,9 @@ void main()
     float brightness = mix(0.8, 1.15, random(state));
     Blade blade;
     blade.positionHeight = vec4(base, height);
-    blade.data = vec4(random(state) * 6.2831853, bladeWidth / sqrt(keep) * mix(0.8, 1.2, random(state)),
-        uintBitsToFloat(packUnorm4x8(vec4(clamp(color * brightness, 0.0, 1.0), random(state)))), mix(0.1, 0.45, random(state)));
+    blade.angle = random(state) * 6.2831853;
+    blade.width = bladeWidth / sqrt(keep) * mix(0.8, 1.2, random(state));
+    blade.color = packUnorm4x8(vec4(clamp(color * brightness, 0.0, 1.0), random(state)));
+    blade.lean = mix(0.1, 0.45, random(state));
     blades[slotIndex] = blade;
 }

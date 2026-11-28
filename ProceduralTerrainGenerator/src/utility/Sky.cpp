@@ -53,6 +53,7 @@ void Sky::ReloadShader()
 	skyViewShader->Reload();
 	//The model of the atmosphere may have changed
 	transmittanceReady = false;
+	shaderGeneration++;
 }
 
 void Sky::ComputeTransmittance()
@@ -74,9 +75,15 @@ void Sky::Update(const Camera& camera, const LightSource& sun)
 	}
 	//The sky barely changes with the camera height over the terrain, but a camera far up sees the haze below it
 	const float heightKm = std::max(camera.GetPosition().y / unitsPerMetre / 1000.0f, 0.0f) + 0.002f;
+	const glm::vec3 sunDirection = sun.GetDirection();
+	if (cachedShaderGeneration == shaderGeneration && std::abs(heightKm - lastHeightKm) <= 1e-4f
+		&& glm::length(sunDirection - lastSunDirection) <= 1e-5f) {
+		glBindTextureUnit(skyViewUnit, skyView);
+		return;
+	}
 	skyViewShader->Bind();
 	skyViewShader->SetUniform1f("cameraRadius", groundRadius + heightKm);
-	skyViewShader->SetUniform3fv("sunDirection", sun.GetDirection());
+	skyViewShader->SetUniform3fv("sunDirection", sunDirection);
 	glBindTextureUnit(skyViewUnit, transmittance);
 	glBindImageTexture(0, skyView, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16F);
 	skyViewShader->SetUniform1i("pass", 0);
@@ -87,6 +94,9 @@ void Sky::Update(const Camera& camera, const LightSource& sun)
 	glDispatchCompute(1, 1, 1);
 	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
 	glBindTextureUnit(skyViewUnit, skyView);
+	lastSunDirection = sunDirection;
+	lastHeightKm = heightKm;
+	cachedShaderGeneration = shaderGeneration;
 }
 
 void Sky::Draw(Camera& camera, const LightSource& sun, bool clouds)

@@ -199,12 +199,19 @@ void TerrainGenerationSys::UpdateRivers(const Camera& camera)
 		try {
 			HeightField sample(in.cells, in.cells);
 			if (riverSample.Take(sample.Data(), sample.Size() * sizeof(float))) {
-				riverJob.Start([sample = std::move(sample), in]() {
+				riverJob.Start([sample = std::move(sample), in](const auto& cancel) {
 					const auto start = std::chrono::steady_clock::now();
 					RiverResult result;
 					try {
-						result.network = hydrology::Compute(sample, in.origin, in.cellSize, in.waterHeight, in.config);
-						result.water = hydrology::BuildWaterMesh(result.network, in.waterHeight, in.texelsPerHeight);
+						result.network = hydrology::Compute(sample, in.origin, in.cellSize, in.waterHeight, in.config, cancel.get());
+						if (!IsCancelled(cancel.get())) {
+							result.water = hydrology::BuildWaterMesh(result.network, in.waterHeight, in.texelsPerHeight, cancel.get());
+						}
+						if (IsCancelled(cancel.get())) {
+							result.network = hydrology::Network();
+							result.water.clear();
+							result.error = "Cancelled";
+						}
 					}
 					catch (const std::bad_alloc&) {
 						result.network = hydrology::Network();
@@ -613,7 +620,9 @@ void TerrainGenerationSys::ImGuiPresets(Camera& camera)
 		return place;
 	};
 	if (const std::optional<places::Place> place = places.ImGuiDraw(here)) {
-		MoveMap(place->mapOffset);
+		if (!infiniteGeneration) {
+			MoveMap(place->mapOffset);
+		}
 		camera.SetView(place->camera * renderSettings.modelScale, place->yaw, place->pitch);
 	}
 
@@ -625,7 +634,9 @@ void TerrainGenerationSys::ImGuiPresets(Camera& camera)
 
 void TerrainGenerationSys::GoToMap(glm::ivec2 offset, Camera& camera)
 {
-	MoveMap(offset);
+	if (!infiniteGeneration) {
+		MoveMap(offset);
+	}
 	TerrainView::LookDownAtMap(camera, renderSettings, offset, glm::ivec2(world.width, world.height));
 }
 

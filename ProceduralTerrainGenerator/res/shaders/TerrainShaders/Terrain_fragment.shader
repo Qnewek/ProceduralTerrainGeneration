@@ -126,6 +126,22 @@ void texturedSurface(SurfaceSampling p, out vec3 albedo, out vec3 normal, out fl
         chosenTotal += w[best];
         w[best] = 0.0;
     }
+    if (chosenTotal <= 0.0) {
+        int fallback = -1;
+        float bestWeight = 0.0;
+        for (int m = 0; m < materialCount; m++) {
+            if (w[m] > bestWeight) {
+                bestWeight = w[m];
+                fallback = m;
+            }
+        }
+        if (fallback < 0) {
+            fallback = clamp(previewMaterial, 0, materialCount - 1);
+        }
+        ids[0] = fallback;
+        weights[0] = 1.0;
+        chosenTotal = 1.0;
+    }
 
     MaterialSample samples[SAMPLED_MATERIALS];
     float scores[SAMPLED_MATERIALS];
@@ -156,11 +172,18 @@ void texturedSurface(SurfaceSampling p, out vec3 albedo, out vec3 normal, out fl
         roughness += b * samples[i].roughness;
         sum += b;
     }
-    //sum > 0: the best material has b = blendDepth (or its weight)
-    albedo = clamp(albedo / sum * macroVariation(p.position), 0.0, 1.0);
-    normal = normalize(normal);
-    occlusion /= sum;
-    roughness /= sum;
+    if (sum > 0.0) {
+        albedo = clamp(albedo / sum * macroVariation(p.position), 0.0, 1.0);
+        normal = dot(normal, normal) > 0.0 ? normalize(normal) : surfaceNormal;
+        occlusion /= sum;
+        roughness /= sum;
+    }
+    else {
+        albedo = clamp(samples[0].albedo * macroVariation(p.position), 0.0, 1.0);
+        normal = dot(samples[0].normal, samples[0].normal) > 0.0 ? normalize(samples[0].normal) : surfaceNormal;
+        occlusion = samples[0].occlusion;
+        roughness = samples[0].roughness;
+    }
 }
 
 //Share of the ground under blades of grass: material weights from the splat map times their grass, with the weight that steep
@@ -225,7 +248,7 @@ void main()
         float viewDistance = length(viewPos - FragPos) / model[0][0];
         texturedSurface(surfaceSampling(TerrainPos, norm, viewDistance), baseColor, norm, occlusion, roughness);
     }
-    else {
+    else if (step > 0.0 && bandWidth > 0.0) {
         float modHeight = mod(Height, step);
         if (modHeight < bandWidth && Height >= step) {
             baseColor *= 0.5;

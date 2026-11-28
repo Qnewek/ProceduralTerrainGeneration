@@ -10,6 +10,7 @@
 #include <GL/glew.h>
 #include "glm/glm.hpp"
 
+#include "AsyncRead.h"
 #include "ChunkWorld.h"
 #include "GenerationJob.h"
 #include "RangeAllocator.h"
@@ -158,8 +159,24 @@ private:
 		std::unique_ptr<GenerationJob<PlacementResult>> job;
 	};
 
-	//Reads the maps of a ground chunk from the GPU and starts placing it on a worker thread
+	//A chunk waiting on asynchronous GPU->CPU PBO readbacks before placement starts
+	struct PendingRead {
+		uint64_t key = 0, generation = 0, settingsVersion = 0;
+		int level = 0;
+		glm::ivec2 coord = glm::ivec2(0);
+		glm::vec2 mapOrigin = glm::vec2(0.0f);
+		float waterHeight = 0.0f, heightScale = 1.0f, density = 1.0f;
+		uint32_t seed = 0;
+		std::vector<std::vector<biome::Plant>> plants;
+		std::vector<vegetation::ModelInfo> infos;
+		std::shared_ptr<const hydrology::Network> rivers;
+		std::optional<ChunkWorld::TexelRect> bounds;
+		AsyncRead heightRead, surfaceRead, idsRead;
+	};
+	//Reads the maps of a ground chunk asynchronously (or starts an empty job without biomes)
 	void StartPlacement(const ChunkWorld& chunks, const ChunkWorld::GroundChunk& ground, const World& world);
+	//Moves a finished readback onto a worker thread
+	void LaunchPlacementJob(PendingRead& read);
 	//Moves the instances of a finished placement to the GPU
 	void Install(const Placing& placing, PlacementResult& result);
 	//Gives the range of a chunk back
@@ -168,13 +185,16 @@ private:
 	uint32_t Allocate(uint32_t count);
 	//Tables of the culling (groups, commands, bounds) for the models ready now
 	void BuildTables(const VegetationModels& models);
-	//BuildTables when the count of ready models changed (the extra set is drawn also when Update does not run)
+	//BuildTables when ready models or baked impostors changed
 	void EnsureTables(const VegetationModels& models);
 	//Instances to draw: every ground chunk's own, or the part of a placed coarser chunk over it, or its placed finer chunks
 	void CollectRanges(const ChunkWorld& chunks);
+	void DestroyStatsRing();
+	void PollStatsRing();
 
 	std::unordered_map<uint64_t, ChunkInstances> placed;
 	std::vector<Placing> placing;
+	std::vector<std::unique_ptr<PendingRead>> pendingReads, freeReads;
 	//Changes with every change of the placement settings; a placement started with an older one is installed as stale
 	uint64_t settingsVersion = 0;
 	std::vector<ChunkWorld::GroundChunk> ground;
@@ -206,18 +226,26 @@ private:
 	RangeAllocator allocator;
 	//Per frame: ranges, classification and the culled instances in groups
 	Buffer rangesBuffer, classifiedBuffer, drawnBuffer;
-	//Tables: per group counts, offsets and the counts of the last frame for the statistics; bounds of variants, models; commands
-	GLuint countsBuffer = 0, offsetsBuffer = 0, statsBuffer = 0, variantsBuffer = 0, modelsBuffer = 0;
+	//Tables: per group counts, offsets and 3-slot fenced ring for statistics; bounds of variants, models; commands
+	static constexpr int statsSlots = 3;
+	struct StatsSlot {
+		GLuint buffer = 0;
+		GLsync fence = nullptr;
+		int groups = 0;
+	};
+	GLuint countsBuffer = 0, offsetsBuffer = 0, variantsBuffer = 0, modelsBuffer = 0;
+	StatsSlot statsRing[statsSlots] = {};
+	int statsWrite = 0;
 	GLuint meshCommandBuffer = 0, meshGroupBuffer = 0, impostorCommandBuffer = 0, impostorGroupBuffer = 0;
 	std::unique_ptr<Shader> cullShader;
 	int tablesReadyModels = -1;
+	uint64_t tablesVersion = 0;
 	//The models as placement knows them (name, variants of ready ones, layer), made with the tables
 	std::vector<vegetation::ModelInfo> modelInfos;
 	int groupCount = 0, meshCommandCount = 0, impostorCommandCount = 0;
 	std::vector<int> meshCommandFirst, impostorCommandFirst;	//per model, -1 = none
 	std::vector<uint64_t> groupTriangles;
 	std::vector<int> groupLod;
-	bool statsPending = false;
 
 	//Last frame
 	int drawnInstances = 0;

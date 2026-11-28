@@ -5,6 +5,7 @@
 #include <execution>
 #include <numeric>
 
+#include "GenerationJob.h"
 #include "TiffFile.h"
 
 namespace landcover {
@@ -201,8 +202,8 @@ namespace landcover {
 			return true;
 		}
 
-		//Reads the part [x0, x1) x [y0, y1) of the file reduced by its stride; @return false on a read error
-		bool ReadRaster(Source& source, FileStatus& status)
+		//Reads the part [x0, x1) x [y0, y1) of the file reduced by its stride; @return false on a read error or cancellation
+		bool ReadRaster(Source& source, FileStatus& status, const std::atomic<bool>* cancel)
 		{
 			const int w = source.x1 - source.x0, h = source.y1 - source.y0, s = source.stride;
 			source.rasterWidth = (w + s - 1) / s;
@@ -213,6 +214,10 @@ namespace landcover {
 			std::array<uint32_t, 256> histogram{};
 			std::vector<uint8_t> touched;
 			for (int r = 0; r < source.rasterHeight; r++) {
+				if (IsCancelled(cancel)) {
+					status.error = "Cancelled";
+					return false;
+				}
 				const int y = source.y0 + r * s, rows = std::min(s, source.y1 - y);
 				for (int i = 0; i < rows; i++) {
 					if (!reader.Row(static_cast<uint32_t>(y + i), static_cast<uint32_t>(source.x0), static_cast<uint32_t>(source.x1),
@@ -254,13 +259,16 @@ namespace landcover {
 	}
 
 	ClassMap Compute(const std::vector<std::filesystem::path>& files, int width, int height, const std::optional<geo::GeoReference>& map,
-		int maxRasterSide)
+		int maxRasterSide, const std::atomic<bool>* cancel)
 	{
 		ClassMap result;
 		result.width = std::max(width, 0);
 		result.height = std::max(height, 0);
 		result.classes.assign(static_cast<size_t>(result.width) * result.height, 0);
 		result.files.resize(files.size());
+		if (IsCancelled(cancel)) {
+			return result;
+		}
 		if (maxRasterSide <= 0) {
 			maxRasterSide = 2 * std::max(width, height);
 		}
@@ -284,6 +292,9 @@ namespace landcover {
 		std::vector<int> used;
 		bool stretchedOne = false;
 		for (size_t f = 0; f < files.size(); f++) {
+			if (IsCancelled(cancel)) {
+				return result;
+			}
 			FileStatus& status = result.files[f];
 			status.path = NameOf(files[f]);
 			Source& source = sources[f];
@@ -343,8 +354,11 @@ namespace landcover {
 			}
 			const int longer = std::max(source.x1 - source.x0, source.y1 - source.y0);
 			source.stride = (longer + maxRasterSide - 1) / maxRasterSide;
-			if (!ReadRaster(source, status)) {
+			if (!ReadRaster(source, status, cancel)) {
 				source.raster = {};
+				if (IsCancelled(cancel)) {
+					return result;
+				}
 				continue;
 			}
 			source.tif.reset();
@@ -371,6 +385,9 @@ namespace landcover {
 		std::vector<int> rows(result.height);
 		std::iota(rows.begin(), rows.end(), 0);
 		std::for_each(std::execution::par, rows.begin(), rows.end(), [&](int y) {
+			if (IsCancelled(cancel)) {
+				return;
+			}
 			uint8_t codes[maxSamples * maxSamples];
 			int from[maxSamples * maxSamples];
 			uint32_t* given = rowFiles.data() + static_cast<size_t>(y) * std::max<size_t>(files.size(), 1);

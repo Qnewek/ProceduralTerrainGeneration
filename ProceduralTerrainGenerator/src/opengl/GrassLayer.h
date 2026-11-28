@@ -50,6 +50,7 @@ public:
 
 private:
 	bool Initialize();
+	void PollStatsRing();
 
 	bool enabled = true;
 	float density = 12.0f;		//blades per m² on full grass
@@ -61,8 +62,15 @@ private:
 	float windAngle = 30.0f;	//degrees, from +X towards +Z
 
 	std::unique_ptr<Shader> placeShader, drawShader;
-	GLuint bladeBuffer = 0, commandBuffer = 0, statsBuffer = 0, vao = 0;
+	static constexpr int statsSlots = 3;
+	struct StatsSlot {
+		GLuint buffer = 0;
+		GLsync fence = nullptr;
+	};
+	GLuint bladeBuffer = 0, commandBuffer = 0, vao = 0;
+	StatsSlot statsRing[statsSlots] = {};
+	int statsWrite = 0;
 	FrameUniforms frameUniforms;
-	bool failed = false, statsPending = false;
+	bool failed = false;
 	int drawnBlades = 0;
 };

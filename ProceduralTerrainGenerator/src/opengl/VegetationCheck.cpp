@@ -22,9 +22,11 @@ namespace {
 	//Waits until no model is loading any more, installing them as they finish
 	void WaitForModels(VegetationModels& models)
 	{
-		while (models.LoadingCount() > 0) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		while (models.LoadingCount() > 0 || models.IsBakingImpostors()) {
 			models.Update();
+			if (models.LoadingCount() > 0) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			}
 		}
 	}
 

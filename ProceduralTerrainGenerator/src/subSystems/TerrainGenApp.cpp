@@ -75,6 +75,7 @@ void TerrainGenApp::Shutdown()
 		mapImportSys->SetTerrainMaterials(nullptr);
 	}
 	//Destroy all GL-owning objects before tearing down the OpenGL context
+	editorCamera.Release();
 	mapImportSys.reset();
 	terrainGenSys.reset();
 	noiseGenSys.reset();
@@ -239,11 +240,32 @@ void TerrainGenApp::Start()
     lastFrame = glfwGetTime();
     while (!glfwWindowShouldClose(window))
     {
-        double currentFrame = glfwGetTime();
-        deltaTime = static_cast<float>(currentFrame - lastFrame);
+        glfwPollEvents();
+        //Closing the window with an unsaved project asks first; restore if closed while minimized so the modal is visible
+        if (glfwWindowShouldClose(window) && mapImportSys->HasUnsavedChanges()) {
+            glfwSetWindowShouldClose(window, GLFW_FALSE);
+            mapImportSys->RequestQuit();
+            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
+                glfwRestoreWindow(window);
+            }
+        }
+        if (mapImportSys->TakeQuit()) {
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+            continue;
+        }
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
+            ImGui_ImplGlfw_Sleep(10);
+            lastFrame = glfwGetTime();
+            continue;
+        }
+
+        const double currentFrame = glfwGetTime();
+        const double frameSeconds = std::max(0.0, currentFrame - lastFrame);
+        deltaTime = std::clamp(static_cast<float>(frameSeconds), 0.0f, 0.1f);
         lastFrame = currentFrame;
 
         UpdateWindowSize();
+        camera.SetScreenSize(ViewportWidth(), ViewportHeight());
 
         editorCamera.Update(window, camera, ViewportRect(), FlatViewZoom());
         camera.SteerCamera(window, deltaTime, true);
@@ -285,28 +307,8 @@ void TerrainGenApp::Start()
             currentMode = mode::MAP_IMPORT;
         }
         const bool holeInView = (currentMode == mode::NOISE_HEIGHTMAP && noiseGenSys->HoleInView()) || (currentMode == mode::TERRAIN_GEN && terrainGenSys->HoleInView());
-        metrics->EndFrame(deltaTime * 1000.0, (glfwGetTime() - currentFrame) * 1000.0, camera.GetPosition(), holeInView);
+        metrics->EndFrame(frameSeconds * 1000.0, (glfwGetTime() - currentFrame) * 1000.0, camera.GetPosition(), holeInView);
 
-        camera.SetScreenSize(ViewportWidth(), ViewportHeight());
-        
-        glfwPollEvents();
-        //Closing the window with an unsaved project asks first; the window closes once the changes are saved or discarded
-        if (glfwWindowShouldClose(window) && mapImportSys->HasUnsavedChanges()) {
-            glfwSetWindowShouldClose(window, GLFW_FALSE);
-            mapImportSys->RequestQuit();
-            //Closed from the taskbar while minimized: the "Unsaved changes" question is drawn only in a visible window
-            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
-                glfwRestoreWindow(window);
-            }
-        }
-        if (mapImportSys->TakeQuit()) {
-            glfwSetWindowShouldClose(window, GLFW_TRUE);
-        }
-        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0)
-        {
-            ImGui_ImplGlfw_Sleep(10);
-            continue;
-        }
         glfwSwapBuffers(window);
     }
 

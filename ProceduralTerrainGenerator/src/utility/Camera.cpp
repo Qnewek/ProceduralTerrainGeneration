@@ -55,13 +55,11 @@ void Camera::SetView(glm::vec3 _position, float _yaw, float _pitch)
 
 void Camera::SetScreenSize(unsigned int width, unsigned int height)
 {
-	if (width != screenWidth) {
+	if (width > 0 && width != screenWidth) {
 		screenWidth = width;
-		xpos = width / 2.0f;
 	}
-	if (height != screenHeight) {
+	if (height > 0 && height != screenHeight) {
 		screenHeight = height;
-		ypos = height / 2.0f;
 	}
 }
 void Camera::UpdateCameraVectors(CameraMovement movement) {
@@ -182,7 +180,10 @@ glm::mat4* Camera::GetProjectionMatrix() {
 }
 void Camera::EnableMouseControl(GLFWwindow* window) {
 	glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-	glfwSetCursorPos(window, xpos, ypos);
+	double cx = 0.0, cy = 0.0;
+	glfwGetCursorPos(window, &cx, &cy);
+	xpos = static_cast<float>(cx);
+	ypos = static_cast<float>(cy);
 	mouseControl = true;
 }
 void Camera::DisableMouseControl(GLFWwindow* window) {

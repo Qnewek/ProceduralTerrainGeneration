@@ -57,7 +57,7 @@ struct MapBiomeInput {
 class GpuHeightGenerator
 {
 public:
-	GpuHeightGenerator() = default;
+	GpuHeightGenerator();
 	~GpuHeightGenerator();
 
 	GpuHeightGenerator(const GpuHeightGenerator&) = delete;
@@ -122,6 +122,8 @@ public:
 	void PollMeasure(double& ms);
 
 private:
+	struct Cache;
+
 	void UploadBiomeTable(const BiomeConfig& biomes);
 	//Runs height_compute.shader with the world input bound (and the biome table if modify)
 	void RunHeightShader(int mode, bool modify, const MapArea& area, TextureClass& target, const RiverInput* rivers = nullptr, float waterHeight = 0.0f);
@@ -137,4 +139,5 @@ private:
 	//Masks of the class codes for map_biome_compute.shader: 256 x (low 32 bits, high 32 bits)
 	unsigned int worldInput = 0, biomeTable = 0, classMaskBuffer = 0;
 	std::unique_ptr<GpuQuery> timer;
+	std::unique_ptr<Cache> cache;
 };

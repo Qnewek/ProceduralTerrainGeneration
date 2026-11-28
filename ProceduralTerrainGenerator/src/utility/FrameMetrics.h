@@ -42,6 +42,8 @@ private:
 	RollingStats uiGpuTimes{ sampleCount };
 	GLuint64 sceneTriangles = 0;
 	FlightRecord flight;
+	size_t cachedP99Frames = 0;
+	double shownP99 = 0.0;
 
 	std::string gpuName;
 };

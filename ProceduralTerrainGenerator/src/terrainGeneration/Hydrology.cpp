@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "DemTools.h"
+#include "GenerationJob.h"
 
 namespace hydrology {
 	namespace {
@@ -139,19 +140,19 @@ namespace hydrology {
 		return fallDrop > 0.0f ? river + fallDrop * FallStep(fallAlong / fallDrop) : river;
 	}
 
-	Drainage Drain(const HeightField& terrain, float waterHeight)
+	Drainage Drain(const HeightField& terrain, float waterHeight, const std::atomic<bool>* cancel)
 	{
 		const int width = terrain.GetWidth(), height = terrain.GetHeight();
 		const size_t count = terrain.Size();
 		Drainage d;
+		if (count == 0 || IsCancelled(cancel)) {
+			return d;
+		}
 		d.filled.Resize(width, height);
 		d.lakeLevel.Resize(width, height);
 		d.receiver.assign(count, -1);
 		d.order.reserve(count);
 		d.area.assign(count, 1.0f);
-		if (count == 0) {
-			return d;
-		}
 		auto finiteHeight = [&](size_t i) { return std::isfinite(terrain[i]) ? terrain[i] : 0.0f; };
 
 		//Ordered by height, then by index, so the result does not depend on the queue implementation
@@ -183,7 +184,11 @@ namespace hydrology {
 
 		//Priority flood + epsilon: a cell reached from a lower one is raised just above it, so every cell has a lower neighbour.
 		//Cells leave the queue in non-decreasing filled height, so a receiver (strictly lower) always comes earlier in order
+		size_t popped = 0;
 		while (!open.empty()) {
+			if ((popped++ & 4095u) == 0 && IsCancelled(cancel)) {
+				return {};
+			}
 			const int c = open.top().second;
 			open.pop();
 			d.order.push_back(c);
@@ -207,6 +212,9 @@ namespace hydrology {
 
 		//Steepest descent on the filled surface; outlets (seeds) keep -1
 		for (int y = 0; y < height; y++) {
+			if (IsCancelled(cancel)) {
+				return {};
+			}
 			for (int x = 0; x < width; x++) {
 				const int c = y * width + x;
 				const bool border = x == 0 || y == 0 || x == width - 1 || y == height - 1;
@@ -234,7 +242,8 @@ namespace hydrology {
 		return d;
 	}
 
-	Network Compute(const HeightField& terrain, glm::vec2 origin, float cellSize, float waterHeight, const rivers::RiverConfig& config)
+	Network Compute(const HeightField& terrain, glm::vec2 origin, float cellSize, float waterHeight, const rivers::RiverConfig& config,
+		const std::atomic<bool>* cancel)
 	{
 		const int width = terrain.GetWidth(), height = terrain.GetHeight();
 		const size_t count = terrain.Size();
@@ -246,10 +255,13 @@ namespace hydrology {
 		net.flow.Resize(width, height);
 		net.ground = terrain;
 		if (count == 0 || !(cellSize > 0.0f) || !std::isfinite(cellSize) || !std::isfinite(waterHeight)
-			|| !(config.sourceArea > 0.0f) || !std::isfinite(config.sourceArea)) {
+			|| !(config.sourceArea > 0.0f) || !std::isfinite(config.sourceArea) || IsCancelled(cancel)) {
 			return net;
 		}
-		const Drainage d = Drain(terrain, waterHeight);
+		const Drainage d = Drain(terrain, waterHeight, cancel);
+		if (d.order.empty() || IsCancelled(cancel)) {
+			return {};
+		}
 
 		std::vector<char> lake(count, 0), river(count, 0);
 		const float cellArea = cellSize * cellSize;
@@ -442,6 +454,9 @@ namespace hydrology {
 		//The carving reaches maxHalfWidth + bankWidth texels from a course; one more cell keeps bilinear sampling inside written cells
 		const int radius = static_cast<int>(std::ceil((std::max(config.minHalfWidth, config.maxHalfWidth) + config.bankWidth) / cellSize)) + 1;
 		for (size_t c = 0; c < count; c++) {
+			if ((c & 4095u) == 0 && IsCancelled(cancel)) {
+				return {};
+			}
 			if (!river[c]) {
 				continue;
 			}
@@ -498,8 +513,12 @@ namespace hydrology {
 		return std::clamp(0.4f + 6.0f * std::sqrt(std::max(slope, 0.0f)), 0.4f, 4.0f);
 	}
 
-	std::vector<WaterVertex> BuildWaterMesh(const Network& network, float waterHeight, float texelsPerHeight)
+	std::vector<WaterVertex> BuildWaterMesh(const Network& network, float waterHeight, float texelsPerHeight,
+		const std::atomic<bool>* cancel)
 	{
+		if (IsCancelled(cancel)) {
+			return {};
+		}
 		const int width = network.rivers.GetWidth(), height = network.rivers.GetHeight();
 		const float reach = 1.5f * network.cellSize;
 		//The surface sinks this far (1 texel) under the ground where it must not show; the ground between cells is interpolated
@@ -539,6 +558,9 @@ namespace hydrology {
 
 		std::vector<WaterVertex> vertices;
 		for (int y = 0; y + 1 < height; y++) {
+			if (IsCancelled(cancel)) {
+				return {};
+			}
 			for (int x = 0; x + 1 < width; x++) {
 				const int corners[4] = { y * width + x, y * width + x + 1, (y + 1) * width + x, (y + 1) * width + x + 1 };
 				float top = waterHeight;
@@ -625,9 +647,14 @@ namespace hydrology {
 		return vertices;
 	}
 
-	MapRivers ComputeOnMap(const HeightField& metres, double pixelMetres, std::optional<float> seaMetres, const rivers::RiverConfig& config)
+	MapRivers ComputeOnMap(const HeightField& metres, double pixelMetres, std::optional<float> seaMetres, const rivers::RiverConfig& config,
+		const std::atomic<bool>* cancel)
 	{
 		MapRivers result;
+		if (IsCancelled(cancel)) {
+			result.error = "Cancelled";
+			return result;
+		}
 		const int cell = std::max(config.cellSize, 1);
 		const int cellsX = metres.GetWidth() / cell, cellsY = metres.GetHeight() / cell;
 		if (cellsX < 1 || cellsY < 1) {
@@ -645,8 +672,17 @@ namespace hydrology {
 		//No waterfalls: the map is not carved, so water lowered below a fall would lie under the terrain
 		rivers::RiverConfig mapConfig = config;
 		mapConfig.waterfalls = false;
-		result.network = Compute(sample, origin, static_cast<float>(cell), waterHeight, mapConfig);
-		result.water = BuildWaterMesh(result.network, waterHeight, static_cast<float>(mapMetresPerHeight / pixelMetres));
+		result.network = Compute(sample, origin, static_cast<float>(cell), waterHeight, mapConfig, cancel);
+		if (IsCancelled(cancel)) {
+			result = {};
+			result.error = "Cancelled";
+			return result;
+		}
+		result.water = BuildWaterMesh(result.network, waterHeight, static_cast<float>(mapMetresPerHeight / pixelMetres), cancel);
+		if (IsCancelled(cancel)) {
+			result = {};
+			result.error = "Cancelled";
+		}
 		return result;
 	}
 

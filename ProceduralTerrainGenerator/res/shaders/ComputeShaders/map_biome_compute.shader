@@ -11,7 +11,7 @@
 // Land cover (stage D3): the class of the texel (classMap) allows some biomes (classMasks); the nearest biome, the colors and the materials
 // come only from them (biome::Nearest / MixColor / MixMaterials with the mask), the paint goes over that.
 
-layout(local_size_x = 32, local_size_y = 32) in;
+layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(rgba32f, binding = 0) uniform writeonly image2D colorMap;
 layout(r32i, binding = 1) uniform writeonly iimage2D idMap;

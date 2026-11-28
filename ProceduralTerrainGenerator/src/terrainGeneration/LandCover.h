@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -37,5 +38,5 @@ namespace landcover {
 	//0 = 2 x the longer side of the map
 	//@throws std::bad_alloc only; problems of the files are in FileStatus::error
 	ClassMap Compute(const std::vector<std::filesystem::path>& files, int width, int height, const std::optional<geo::GeoReference>& map,
-		int maxRasterSide = 0);
+		int maxRasterSide = 0, const std::atomic<bool>* cancel = nullptr);
 }
