@@ -13,6 +13,7 @@
 
 #include "DemTools.h"
 #include "FileIO.h"
+#include "GenerationJob.h"
 
 namespace mapproject {
 	namespace {
@@ -203,8 +204,12 @@ namespace mapproject {
 		}
 	}
 
-	bool Serialize(const Project& project, std::vector<uint8_t>& out, std::string& error)
+	bool Serialize(const Project& project, std::vector<uint8_t>& out, std::string& error, const std::atomic<bool>* cancel)
 	{
+		if (IsCancelled(cancel)) {
+			error = "Cancelled";
+			return false;
+		}
 		const HeightField& working = project.working;
 		if (working.Empty()) {
 			error = "The project has no map";
@@ -244,8 +249,18 @@ namespace mapproject {
 		}
 
 		std::vector<uint8_t> workingData, originalData, paintData, plantsData;
-		if (!Compress(working, workingData, error) || (hasOriginal && !Compress(project.original, originalData, error))
-			|| (hasPaint && !CompressPaint(project.paint, paintData, error)) || (hasPlants && !CompressBytes(placedplants::Pack(plants), plantsData, error))) {
+		auto cancelled = [&] {
+			if (!IsCancelled(cancel)) {
+				return false;
+			}
+			error = "Cancelled";
+			return true;
+		};
+		if (cancelled() || !Compress(working, workingData, error)
+			|| cancelled() || (hasOriginal && !Compress(project.original, originalData, error))
+			|| cancelled() || (hasPaint && !CompressPaint(project.paint, paintData, error))
+			|| cancelled() || (hasPlants && !CompressBytes(placedplants::Pack(plants), plantsData, error))
+			|| cancelled()) {
 			return false;
 		}
 
@@ -309,8 +324,12 @@ namespace mapproject {
 		return true;
 	}
 
-	bool Deserialize(const uint8_t* data, size_t size, Project& out, std::string& error)
+	bool Deserialize(const uint8_t* data, size_t size, Project& out, std::string& error, const std::atomic<bool>* cancel)
 	{
+		if (IsCancelled(cancel)) {
+			error = "Cancelled";
+			return false;
+		}
 		const size_t prefix = sizeof(signature) + lengthBytes;
 		if (size < prefix || std::memcmp(data, signature, sizeof(signature)) != 0) {
 			error = "Not a project file";
@@ -485,6 +504,10 @@ namespace mapproject {
 
 		size_t offset = prefix + length;
 		for (const Block& block : blocks) {
+			if (IsCancelled(cancel)) {
+				error = "Cancelled";
+				return false;
+			}
 			if (block.bytes > size - offset) {
 				error = "The project file is cut short";
 				return false;
@@ -507,14 +530,25 @@ namespace mapproject {
 		return true;
 	}
 
-	bool Save(const std::filesystem::path& path, const Project& project, std::string& error)
+	bool Save(const std::filesystem::path& path, const Project& project, std::string& error, const std::atomic<bool>* cancel)
 	{
 		std::vector<uint8_t> bytes;
-		return Serialize(project, bytes, error) && WriteFileAtomic(path, bytes.data(), bytes.size(), error);
+		if (!Serialize(project, bytes, error, cancel)) {
+			return false;
+		}
+		if (IsCancelled(cancel)) {
+			error = "Cancelled";
+			return false;
+		}
+		return WriteFileAtomic(path, bytes.data(), bytes.size(), error);
 	}
 
-	bool Load(const std::filesystem::path& path, Project& out, std::string& error)
+	bool Load(const std::filesystem::path& path, Project& out, std::string& error, const std::atomic<bool>* cancel)
 	{
+		if (IsCancelled(cancel)) {
+			error = "Cancelled";
+			return false;
+		}
 		std::ifstream file(path, std::ios::binary);
 		if (!file) {
 			error = "Cannot open the file";
@@ -525,7 +559,7 @@ namespace mapproject {
 			error = "Cannot read the file";
 			return false;
 		}
-		return Deserialize(bytes.data(), bytes.size(), out, error);
+		return Deserialize(bytes.data(), bytes.size(), out, error, cancel);
 	}
 
 	std::filesystem::path WithExtension(const std::filesystem::path& path)

@@ -79,17 +79,14 @@ public:
 	std::filesystem::path SourceFile(const Model& model) const;
 	//Cache of its levels of detail (vegetation::SaveCache with vegetation::CacheKey)
 	std::filesystem::path CacheFile(const Model& model) const;
-	//Installs models whose loading finished; call every frame on the GL thread
+	//Installs models whose loading finished and advances progressive impostor baking; call every frame on the GL thread
 	void Update();
-	bool ReloadShader()
-	{
-		const bool mesh = shader && shader->Reload();
-		const bool impostors = impostorShader && impostorShader->Reload();
-		return mesh && impostors;
-	}
+	bool ReloadShader();
 
 	const std::vector<Model>& GetModels() const { return models; }
 	int LoadingCount() const;
+	uint64_t TablesVersion() const { return tablesVersion; }
+	bool IsBakingImpostors() const { return !bakeQueue.empty(); }
 
 	//Binds the shader, uploads the camera, sun and fog of the pass and sets the per-frame uniforms
 	//@param model - modelScale of the view
@@ -107,6 +104,7 @@ public:
 	//cells of impostorCell pixels (octahedral mapping, Impostor.h); far away a camera-facing quad blends the four nearest frames
 	static constexpr int impostorFrames = 8;
 	static constexpr int impostorCell = 128;
+	static constexpr int impostorViewsPerFrame = 8;
 	//Variants of a model with impostors at most (MAX_VARIANTS in impostor_vertex.shader)
 	static constexpr int maxImpostorVariants = 16;
 	bool HasImpostors(int model) const { return models[model].impostorAlbedo != 0; }
@@ -131,12 +129,19 @@ public:
 private:
 	struct Loaded;
 	struct Preview;
+	struct BakeJob {
+		size_t modelIndex = 0;
+		GLuint albedo = 0, normal = 0;
+		int nextVariant = 0;
+		int nextView = 0;
+	};
 
 	//Runs on a worker: cache or glTF, then textures; no OpenGL here
 	Loaded Load(size_t index) const;
 	void Install(size_t index, Loaded& loaded);
-	//Renders the impostor atlases of a just installed tree (its first level of detail); other kinds get none
-	void BakeImpostors(size_t index);
+	//Queues progressive impostor baking for an installed tree (completed across frames by StepImpostorBaking)
+	void EnqueueImpostorBake(size_t index);
+	void StepImpostorBaking(int maxViews = impostorViewsPerFrame);
 	//Preview of the tab: turns the camera and renders the selected model
 	void DrawPreview(const LightSource& light);
 	//Renders a model into the preview framebuffer
@@ -153,6 +158,8 @@ private:
 	GLuint instanceBuffer = 0;
 	//Framebuffer and depth of impostor baking, made with the first tree
 	GLuint bakeFramebuffer = 0, bakeDepth = 0;
+	std::vector<BakeJob> bakeQueue;
+	uint64_t tablesVersion = 1;
 
 	//Background loading: workers take the next model index and leave the result in finished
 	std::vector<std::thread> workers;

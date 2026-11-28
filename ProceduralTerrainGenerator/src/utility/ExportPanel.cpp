@@ -65,224 +65,322 @@ void ExportPanel::SetError(const std::string& fileName, const std::string& error
 	statusIsError = true;
 }
 
-bool ExportPanel::WritePng(const std::filesystem::path& packFolder, const exportpack::File& file, const std::vector<uint8_t>& pixels, int width, int height,
-	int channels, exportpack::Manifest& manifest, std::string& saved)
-{
-	std::string error;
-	if (!splatmap::WritePng8(packFolder / file.path, pixels, width, height, channels, error)) {
-		SetError(file.path, error, saved);
-		return false;
-	}
-	manifest.files.push_back(file);
-	saved += (saved.empty() ? "" : ", ") + file.path;
-	return true;
-}
-
-bool ExportPanel::ExportMaterials(const MaterialSource& source, const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved)
-{
-	splatmap::Shares shares = source.read();
-	splatmap::Normalize(shares);
-	const std::vector<float> coverage = splatmap::Coverage(shares);
-	const int count = shares.channels;
-
-	//Unity alphamaps: 4 materials per RGBA file
-	for (int first = 0; first < count; first += 4) {
-		const std::string file = std::string(name) + "_splat_" + std::to_string(first / 4) + ".png";
-		if (!WritePng(packFolder, exportpack::Png8File(file, "splat", 4), splatmap::Rgba(shares, first), shares.width, shares.height, 4, manifest, saved)) {
+namespace {
+	bool WritePng(const std::filesystem::path& packFolder, const exportpack::File& file, const std::vector<uint8_t>& pixels, int width, int height,
+		int channels, exportpack::Manifest& manifest, std::string& saved, std::string& errorFile, std::string& error)
+	{
+		if (!splatmap::WritePng8(packFolder / file.path, pixels, width, height, channels, error)) {
+			errorFile = file.path;
 			return false;
 		}
+		manifest.files.push_back(file);
+		saved += (saved.empty() ? "" : ", ") + file.path;
+		return true;
 	}
-	//A weight map for every material that is on the map
-	for (int m = 0; m < count; m++) {
-		exportpack::Material material;
-		material.id = m;
-		material.name = m < static_cast<int>(source.names.size()) ? source.names[m] : "material " + std::to_string(m);
-		material.splatFile = std::string(name) + "_splat_" + std::to_string(m / 4) + ".png";
-		material.splatChannel = m % 4;
-		material.coverage = coverage[m];
-		if (coverage[m] > 0.0f) {
-			char id[8];
-			std::snprintf(id, sizeof(id), "%02d", m);
-			material.weightFile = std::string(name) + "_weight_" + id + "_" + splatmap::SafeName(material.name) + ".png";
-			if (!WritePng(packFolder, exportpack::Png8File(material.weightFile, "weight", 1), splatmap::Channel(shares, m), shares.width, shares.height, 1,
-				manifest, saved)) {
+
+	bool WriteMaterials(const std::string& packName, std::vector<std::string>& names, splatmap::Shares& shares,
+		const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved, std::string& errorFile, std::string& error,
+		const std::atomic<bool>* cancel)
+	{
+		splatmap::Normalize(shares);
+		const std::vector<float> coverage = splatmap::Coverage(shares);
+		const int count = shares.channels;
+
+		//Unity alphamaps: 4 materials per RGBA file
+		for (int first = 0; first < count; first += 4) {
+			if (IsCancelled(cancel)) {
+				return false;
+			}
+			const std::string file = packName + "_splat_" + std::to_string(first / 4) + ".png";
+			if (!WritePng(packFolder, exportpack::Png8File(file, "splat", 4), splatmap::Rgba(shares, first), shares.width, shares.height, 4,
+				manifest, saved, errorFile, error)) {
 				return false;
 			}
 		}
-		manifest.materials.push_back(material);
+		//A weight map for every material that is on the map
+		for (int m = 0; m < count; m++) {
+			if (IsCancelled(cancel)) {
+				return false;
+			}
+			exportpack::Material material;
+			material.id = m;
+			material.name = m < static_cast<int>(names.size()) ? names[m] : "material " + std::to_string(m);
+			material.splatFile = packName + "_splat_" + std::to_string(m / 4) + ".png";
+			material.splatChannel = m % 4;
+			material.coverage = coverage[m];
+			if (coverage[m] > 0.0f) {
+				char id[8];
+				std::snprintf(id, sizeof(id), "%02d", m);
+				material.weightFile = packName + "_weight_" + id + "_" + splatmap::SafeName(material.name) + ".png";
+				if (!WritePng(packFolder, exportpack::Png8File(material.weightFile, "weight", 1), splatmap::Channel(shares, m),
+					shares.width, shares.height, 1, manifest, saved, errorFile, error)) {
+					return false;
+				}
+			}
+			manifest.materials.push_back(material);
+		}
+		return true;
 	}
-	return true;
-}
 
-bool ExportPanel::ExportBiomes(const BiomeSource& source, const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved)
-{
-	const BiomeMap ids = source.readIds();
-	const std::vector<float> colors = source.readColors();
-	const int width = ids.GetWidth(), height = ids.GetHeight();
-	if (!WritePng(packFolder, exportpack::Png8File(std::string(name) + "_biome_ids.png", "biome_ids", 1), splatmap::BiomeIds(ids), width, height, 1,
-		manifest, saved)) {
-		return false;
+	bool WriteBiomes(const std::string& packName, const std::vector<exportpack::Biome>& table, const BiomeMap& ids,
+		const std::vector<float>& colors, const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved,
+		std::string& errorFile, std::string& error, const std::atomic<bool>* cancel)
+	{
+		const int width = ids.GetWidth(), height = ids.GetHeight();
+		if (!WritePng(packFolder, exportpack::Png8File(packName + "_biome_ids.png", "biome_ids", 1), splatmap::BiomeIds(ids), width, height, 1,
+			manifest, saved, errorFile, error)) {
+			return false;
+		}
+		if (IsCancelled(cancel)) {
+			return false;
+		}
+		if (colors.size() == ids.Size() * 4 && !WritePng(packFolder, exportpack::Png8File(packName + "_biome_colors.png", "biome_colors", 3),
+			splatmap::Colors(colors.data(), ids.Size()), width, height, 3, manifest, saved, errorFile, error)) {
+			return false;
+		}
+		const std::vector<float> coverage = splatmap::BiomeCoverage(ids, static_cast<int>(table.size()));
+		for (size_t b = 0; b < table.size(); b++) {
+			exportpack::Biome biome = table[b];
+			biome.coverage = coverage[b];
+			manifest.biomes.push_back(biome);
+		}
+		return true;
 	}
-	if (colors.size() == ids.Size() * 4 && !WritePng(packFolder, exportpack::Png8File(std::string(name) + "_biome_colors.png", "biome_colors", 3),
-		splatmap::Colors(colors.data(), ids.Size()), width, height, 3, manifest, saved)) {
-		return false;
-	}
-	const std::vector<float> coverage = splatmap::BiomeCoverage(ids, static_cast<int>(source.table.size()));
-	for (size_t b = 0; b < source.table.size(); b++) {
-		exportpack::Biome biome = source.table[b];
-		biome.coverage = coverage[b];
-		manifest.biomes.push_back(biome);
-	}
-	return true;
 }
 
 void ExportPanel::ExportAll(const Pack& pack)
 {
-	const std::filesystem::path packFolder = PackFolder();
-	exportpack::Manifest manifest;
-	manifest.name = name;
-	manifest.mode = pack.mode;
-	manifest.range = pack.range;
-	manifest.metresPerUnit = pack.metresPerUnit;
-	manifest.metresPerTexel = pack.metresPerTexel;
-	manifest.seaLevel = pack.seaLevel;
-	manifest.worldOrigin = pack.worldOrigin;
-
-	std::string saved;
-	size_t clipped = 0;
-	HeightField mainMap;
-	for (size_t i = 0; i < pack.heightmaps.size(); i++) {
-		const Target& target = pack.heightmaps[i];
-		const std::string fileName = HeightFileName(target);
-		const HeightField map = target.read();
-		if (i == 0) {
-			manifest.width = map.GetWidth();
-			manifest.height = map.GetHeight();
-			manifest.mapValues = heightmap::MinMax(map);
-			mainMap = map;
-		}
-		size_t mapClipped = 0;
-		std::string error;
-		if (!heightmap::Export(packFolder / fileName, map, format, pack.range, mapClipped, error, pack.metresPerUnit)) {
-			SetError(fileName, error, saved);
-			return;
-		}
-		manifest.files.push_back(exportpack::HeightFile(fileName, std::string("height") + target.suffix, format));
-		saved += (saved.empty() ? "" : ", ") + fileName;
-		clipped += mapClipped;
-	}
-	//The engine importers read the main map from R16 (Godot turns 16-bit PNG into 8 bits, Unity reads raw heights)
-	if (exportScripts && format != heightmap::Format::R16 && !pack.heightmaps.empty()) {
-		const Target& target = pack.heightmaps[0];
-		const std::string fileName = heightmap::FileName(std::string(name) + "_height" + target.suffix, heightmap::Format::R16, target.width,
-			target.height);
-		size_t mapClipped = 0;
-		std::string error;
-		if (!heightmap::Export(packFolder / fileName, mainMap, heightmap::Format::R16, pack.range, mapClipped, error, pack.metresPerUnit)) {
-			SetError(fileName, error, saved);
-			return;
-		}
-		manifest.files.push_back(exportpack::HeightFile(fileName, "height", heightmap::Format::R16));
-		saved += ", " + fileName;
-	}
-
-	if (exportMaterials && pack.materials && !ExportMaterials(*pack.materials, packFolder, manifest, saved)) {
-		return;
-	}
-	if (exportMaterials && exportTextures && pack.materials && pack.materials->textures) {
-		std::string error;
-		if (!engineexport::CopyMaterialTextures(pack.materials->textures(pack.metresPerTexel), manifest.materials, packFolder, manifest.files, error)) {
-			SetError("material textures", error, saved);
-			return;
-		}
-		saved += ", material textures";
-	}
-	if (exportScripts) {
-		std::string error;
-		if (!engineexport::CopyEngineScripts(engineScriptsFolder, packFolder, manifest.files, error)) {
-			SetError("engine scripts", error, saved);
-			return;
-		}
-		saved += ", engine/";
-	}
-	if (exportBiomes && pack.biomes && !ExportBiomes(*pack.biomes, packFolder, manifest, saved)) {
-		return;
-	}
-
-	if (pack.generation) {
-		manifest.generation = pack.generation();
-	}
-	pending = Pending{ packFolder, std::move(manifest), saved, clipped, format };
-	const bool meshes = meshFormat != 0;
-	const bool vegetation = exportVegetation && pack.vegetation;
-	if (!meshes && !vegetation) {
-		Finish();
-		return;
-	}
-
-	//Meshes and vegetation on a background thread, from copies of everything they need (the GPU maps are read now)
-	std::optional<meshexport::Settings> meshSettings;
-	if (meshes) {
-		meshexport::Settings& settings = meshSettings.emplace();
-		settings.name = name;
-		settings.format = static_cast<meshexport::Format>(meshFormat - 1);
-		settings.lodLevels = lodLevels;
-		settings.tileMetres = tileTexels[tileChoice] * pack.metresPerTexel;
-		settings.metresPerUnit = pack.metresPerUnit;
-		settings.metresPerTexel = pack.metresPerTexel;
-		for (const exportpack::File& file : pending->manifest.files) {
-			if (file.content == "biome_colors") {
-				settings.terrainTexture = file.path;
-			}
-		}
-		settings.water = exportWater;
-		if (exportWater) {
-			settings.seaLevel = pack.seaLevel;
-			if (pack.riverWater) {
-				settings.riverWater = pack.riverWater();
-			}
-		}
-		pending->manifest.tileMetres = std::max(settings.tileMetres, 0.0f);
-	}
-	struct Plants {
+	struct HeightTask {
+		std::string suffix;
+		std::string fileName;
+		HeightField map;
+	};
+	struct MaterialsTask {
+		std::vector<std::string> names;
+		splatmap::Shares shares;
+		std::optional<std::vector<engineexport::MaterialTextures>> textures;
+	};
+	struct BiomesTask {
+		std::vector<exportpack::Biome> table;
+		BiomeMap ids;
+		std::vector<float> colors;
+	};
+	struct PlantsTask {
 		vegexport::Input input;
 		std::vector<glm::vec4> surface;
 		BiomeMap ids;
 	};
+	struct ExportTask {
+		std::filesystem::path packFolder;
+		std::string packName;
+		heightmap::Format format = heightmap::Format::PNG16;
+		heightmap::ValueRange range{};
+		float metresPerUnit = 1.0f;
+		exportpack::Manifest manifest;
+		std::vector<HeightTask> heightmaps;
+		std::optional<std::string> extraR16File;
+		std::optional<MaterialsTask> materials;
+		std::optional<std::string> engineScriptsFolder;
+		std::optional<BiomesTask> biomes;
+		std::optional<meshexport::Settings> meshSettings;
+		std::optional<PlantsTask> plants;
+		bool exportModels = false;
+	};
+
+	const std::filesystem::path packFolder = PackFolder();
 	try {
-		std::optional<Plants> plants;
-		if (vegetation) {
-			plants = Plants{ pack.vegetation->input(), pack.vegetation->readSurface(), pack.vegetation->readIds() };
-			plants->input.metresPerUnit = pack.metresPerUnit;
+		ExportTask task;
+		task.packFolder = packFolder;
+		task.packName = name;
+		task.format = format;
+		task.range = pack.range;
+		task.metresPerUnit = pack.metresPerUnit;
+		task.manifest.name = name;
+		task.manifest.mode = pack.mode;
+		task.manifest.range = pack.range;
+		task.manifest.metresPerUnit = pack.metresPerUnit;
+		task.manifest.metresPerTexel = pack.metresPerTexel;
+		task.manifest.seaLevel = pack.seaLevel;
+		task.manifest.worldOrigin = pack.worldOrigin;
+		if (pack.generation) {
+			task.manifest.generation = pack.generation();
 		}
-		job.Start([map = std::move(mainMap), meshSettings = std::move(meshSettings), plants = std::move(plants), packFolder, packName = std::string(name),
-			models = exportModels]() {
-			Background result;
-			try {
-				if (meshSettings) {
-					result.meshes = meshexport::Write(map, *meshSettings, packFolder);
+
+		for (const Target& target : pack.heightmaps) {
+			task.heightmaps.push_back({ target.suffix, HeightFileName(target), target.read() });
+		}
+		if (exportScripts && format != heightmap::Format::R16 && !pack.heightmaps.empty()) {
+			const Target& target = pack.heightmaps[0];
+			task.extraR16File = heightmap::FileName(std::string(name) + "_height" + target.suffix, heightmap::Format::R16, target.width,
+				target.height);
+		}
+		if (exportMaterials && pack.materials) {
+			MaterialsTask m;
+			m.names = pack.materials->names;
+			m.shares = pack.materials->read();
+			if (exportTextures && pack.materials->textures) {
+				m.textures = pack.materials->textures(pack.metresPerTexel);
+			}
+			task.materials = std::move(m);
+		}
+		if (exportScripts) {
+			task.engineScriptsFolder = engineScriptsFolder;
+		}
+		if (exportBiomes && pack.biomes) {
+			task.biomes = BiomesTask{ pack.biomes->table, pack.biomes->readIds(), pack.biomes->readColors() };
+		}
+		if (meshFormat != 0) {
+			meshexport::Settings& settings = task.meshSettings.emplace();
+			settings.name = name;
+			settings.format = static_cast<meshexport::Format>(meshFormat - 1);
+			settings.lodLevels = lodLevels;
+			settings.tileMetres = tileTexels[tileChoice] * pack.metresPerTexel;
+			settings.metresPerUnit = pack.metresPerUnit;
+			settings.metresPerTexel = pack.metresPerTexel;
+			settings.water = exportWater;
+			if (exportWater) {
+				settings.seaLevel = pack.seaLevel;
+				if (pack.riverWater) {
+					settings.riverWater = pack.riverWater();
 				}
-				if (plants) {
-					result.vegetation = vegexport::Write(map, plants->surface, plants->ids, plants->input, packName, models, packFolder);
+			}
+			task.manifest.tileMetres = std::max(settings.tileMetres, 0.0f);
+		}
+		if (exportVegetation && pack.vegetation) {
+			task.plants = PlantsTask{ pack.vegetation->input(), pack.vegetation->readSurface(), pack.vegetation->readIds() };
+			task.plants->input.metresPerUnit = pack.metresPerUnit;
+		}
+		task.exportModels = exportModels;
+
+		pending = Pending{ packFolder, exportpack::Manifest(), std::string(), 0, format };
+		job.Start([task = std::move(task)](const auto& cancel) mutable -> Background {
+			Background result;
+			result.manifest = std::move(task.manifest);
+			result.format = task.format;
+			try {
+				if (IsCancelled(cancel.get())) {
+					result.cancelled = true;
+					return result;
+				}
+				for (size_t i = 0; i < task.heightmaps.size(); i++) {
+					if (IsCancelled(cancel.get())) {
+						result.cancelled = true;
+						return result;
+					}
+					const HeightTask& ht = task.heightmaps[i];
+					if (i == 0) {
+						result.manifest.width = ht.map.GetWidth();
+						result.manifest.height = ht.map.GetHeight();
+						result.manifest.mapValues = heightmap::MinMax(ht.map);
+					}
+					size_t mapClipped = 0;
+					if (!heightmap::Export(task.packFolder / ht.fileName, ht.map, task.format, task.range, mapClipped, result.error,
+						task.metresPerUnit)) {
+						result.errorFile = ht.fileName;
+						return result;
+					}
+					result.manifest.files.push_back(exportpack::HeightFile(ht.fileName, std::string("height") + ht.suffix, task.format));
+					result.saved += (result.saved.empty() ? "" : ", ") + ht.fileName;
+					result.clipped += mapClipped;
+				}
+				if (task.extraR16File && !task.heightmaps.empty()) {
+					if (IsCancelled(cancel.get())) {
+						result.cancelled = true;
+						return result;
+					}
+					size_t mapClipped = 0;
+					if (!heightmap::Export(task.packFolder / *task.extraR16File, task.heightmaps[0].map, heightmap::Format::R16, task.range,
+						mapClipped, result.error, task.metresPerUnit)) {
+						result.errorFile = *task.extraR16File;
+						return result;
+					}
+					result.manifest.files.push_back(exportpack::HeightFile(*task.extraR16File, "height", heightmap::Format::R16));
+					result.saved += ", " + *task.extraR16File;
+				}
+				if (task.materials) {
+					if (!WriteMaterials(task.packName, task.materials->names, task.materials->shares, task.packFolder, result.manifest,
+						result.saved, result.errorFile, result.error, cancel.get())) {
+						if (IsCancelled(cancel.get())) {
+							result.cancelled = true;
+						}
+						return result;
+					}
+					if (task.materials->textures) {
+						if (IsCancelled(cancel.get())) {
+							result.cancelled = true;
+							return result;
+						}
+						if (!engineexport::CopyMaterialTextures(*task.materials->textures, result.manifest.materials, task.packFolder,
+							result.manifest.files, result.error)) {
+							result.errorFile = "material textures";
+							return result;
+						}
+						result.saved += ", material textures";
+					}
+				}
+				if (task.engineScriptsFolder) {
+					if (IsCancelled(cancel.get())) {
+						result.cancelled = true;
+						return result;
+					}
+					if (!engineexport::CopyEngineScripts(*task.engineScriptsFolder, task.packFolder, result.manifest.files, result.error)) {
+						result.errorFile = "engine scripts";
+						return result;
+					}
+					result.saved += ", engine/";
+				}
+				if (task.biomes) {
+					if (!WriteBiomes(task.packName, task.biomes->table, task.biomes->ids, task.biomes->colors, task.packFolder, result.manifest,
+						result.saved, result.errorFile, result.error, cancel.get())) {
+						if (IsCancelled(cancel.get())) {
+							result.cancelled = true;
+						}
+						return result;
+					}
+				}
+				if (task.meshSettings && !task.heightmaps.empty()) {
+					if (IsCancelled(cancel.get())) {
+						result.cancelled = true;
+						return result;
+					}
+					for (const exportpack::File& file : result.manifest.files) {
+						if (file.content == "biome_colors") {
+							task.meshSettings->terrainTexture = file.path;
+						}
+					}
+					result.meshes = meshexport::Write(task.heightmaps[0].map, *task.meshSettings, task.packFolder);
+				}
+				if (task.plants && !task.heightmaps.empty()) {
+					if (IsCancelled(cancel.get())) {
+						result.cancelled = true;
+						return result;
+					}
+					result.vegetation = vegexport::Write(task.heightmaps[0].map, task.plants->surface, task.plants->ids, task.plants->input,
+						task.packName, task.exportModels, task.packFolder);
+				}
+				if (IsCancelled(cancel.get())) {
+					result.cancelled = true;
 				}
 			}
 			catch (const std::bad_alloc&) {
 				result.meshes.reset();
 				result.vegetation.reset();
+				result.errorFile = "export";
 				result.error = "not enough memory";
 			}
 			catch (const std::exception& e) {
 				result.meshes.reset();
 				result.vegetation.reset();
+				result.errorFile = "export";
 				result.error = e.what();
 			}
 			return result;
 		});
-		status = "Saved: " + saved + (meshes ? "\nBuilding the meshes..." : "\nPlacing the vegetation...");
+		status = std::string("Exporting to ") + name + "/...";
 		statusIsError = false;
 	}
 	catch (const std::exception& e) {
-		SetError("background export", e.what(), pending->saved);
+		SetError("export", e.what(), "");
 		pending.reset();
 	}
 }
@@ -293,16 +391,29 @@ void ExportPanel::PollBackground()
 	if (!result || !pending) {
 		return;
 	}
-	if (!result->error.empty()) {
-		SetError("background export", result->error, pending->saved);
+	if (result->cancelled) {
+		status = "Export cancelled.";
+		statusIsError = false;
+		existsCacheDirty = true;
 		pending.reset();
 		return;
 	}
+	if (!result->error.empty()) {
+		SetError(result->errorFile.empty() ? "export" : result->errorFile, result->error, result->saved);
+		existsCacheDirty = true;
+		pending.reset();
+		return;
+	}
+	pending->manifest = std::move(result->manifest);
+	pending->saved = std::move(result->saved);
+	pending->clipped = result->clipped;
+	pending->format = result->format;
+
 	exportpack::Manifest& manifest = pending->manifest;
 	auto addFiles = [&](const std::vector<exportpack::File>& files) {
 		for (const exportpack::File& file : files) {
 			manifest.files.push_back(file);
-			pending->saved += ", " + file.path;
+			pending->saved += (pending->saved.empty() ? "" : ", ") + file.path;
 		}
 	};
 	std::string times;
@@ -311,6 +422,7 @@ void ExportPanel::PollBackground()
 		const meshexport::Result& meshes = *result->meshes;
 		if (!meshes.ok) {
 			SetError("meshes", meshes.error, pending->saved);
+			existsCacheDirty = true;
 			pending.reset();
 			return;
 		}
@@ -325,6 +437,7 @@ void ExportPanel::PollBackground()
 		const vegexport::Result& vegetation = *result->vegetation;
 		if (!vegetation.ok) {
 			SetError("vegetation", vegetation.error, pending->saved);
+			existsCacheDirty = true;
 			pending.reset();
 			return;
 		}
@@ -363,6 +476,7 @@ void ExportPanel::Finish()
 	std::string error;
 	if (!WriteFileAtomic(p.folder / manifestName, json.data(), json.size(), error)) {
 		SetError(manifestName, error, p.saved);
+		existsCacheDirty = true;
 		pending.reset();
 		return;
 	}
@@ -376,6 +490,7 @@ void ExportPanel::Finish()
 		status += std::to_string(p.clipped);
 	}
 	statusIsError = false;
+	existsCacheDirty = true;
 	pending.reset();
 }
 
@@ -476,11 +591,11 @@ void ExportPanel::ImGuiDraw(const Pack& pack)
 	bool exists = false;
 	std::string files;
 	if (validName) {
-		std::error_code ec;
+		std::string key = std::string(name) + "|" + std::to_string(static_cast<int>(format));
 		const std::filesystem::path packFolder = PackFolder();
 		for (const Target& target : pack.heightmaps) {
 			const std::string fileName = HeightFileName(target);
-			exists |= std::filesystem::exists(packFolder / fileName, ec);
+			key += "|" + fileName;
 			files += (files.empty() ? "" : ", ") + fileName;
 		}
 		if (exportMaterials && pack.materials) {
@@ -502,8 +617,20 @@ void ExportPanel::ImGuiDraw(const Pack& pack)
 			files += ", engine scripts";
 		}
 		const std::string manifestName = exportpack::ManifestName(name);
-		exists |= std::filesystem::exists(packFolder / manifestName, ec);
 		files += ", " + manifestName;
+		const double now = ImGui::GetTime();
+		if (existsCacheDirty || cachedExistsKey != key || now - lastExistsCheckTime >= 2.0 || now < lastExistsCheckTime) {
+			std::error_code ec;
+			bool found = std::filesystem::exists(packFolder / manifestName, ec);
+			for (const Target& target : pack.heightmaps) {
+				found |= std::filesystem::exists(packFolder / HeightFileName(target), ec);
+			}
+			cachedExists = found;
+			cachedExistsKey = std::move(key);
+			existsCacheDirty = false;
+			lastExistsCheckTime = now;
+		}
+		exists = cachedExists;
 	}
 
 	ImGui::BeginDisabled(!validName || pack.heightmaps.empty());
@@ -511,8 +638,16 @@ void ExportPanel::ImGuiDraw(const Pack& pack)
 		ExportAll(pack);
 	}
 	ImGui::EndDisabled();
-	//The whole section stays disabled while the meshes are built
+	//The whole section stays disabled while exporting; Cancel remains active outside BeginDisabled(busy)
 	ImGui::EndDisabled();
+	if (busy) {
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) {
+			job.Cancel();
+			status = "Cancelling export...";
+			statusIsError = false;
+		}
+	}
 
 	if (name[0] != '\0' && !validName) {
 		ImGui::TextWrapped("Use letters, digits, spaces, '-' and '_' only.");

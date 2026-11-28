@@ -38,7 +38,7 @@ bool outsideFrustum()
             belowAll = belowAll && corners[i][axis] < -corners[i].w;
             aboveAll = aboveAll && corners[i][axis] > corners[i].w;
         }
-        if (belowAll || aboveAll) {
+        if ((belowAll && !(depthPass && axis == 2)) || aboveAll) {
             return true;
         }
     }

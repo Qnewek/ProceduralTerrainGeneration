@@ -27,7 +27,17 @@ GrassLayer::GrassLayer() = default;
 
 GrassLayer::~GrassLayer()
 {
-	const GLuint buffers[] = { bladeBuffer, commandBuffer, statsBuffer };
+	for (StatsSlot& slot : statsRing) {
+		if (slot.fence) {
+			glDeleteSync(slot.fence);
+			slot.fence = nullptr;
+		}
+		if (slot.buffer) {
+			glDeleteBuffers(1, &slot.buffer);
+			slot.buffer = 0;
+		}
+	}
+	const GLuint buffers[] = { bladeBuffer, commandBuffer };
 	for (GLuint b : buffers) {
 		if (b) {
 			glDeleteBuffers(1, &b);
@@ -50,11 +60,40 @@ bool GrassLayer::Initialize()
 	glNamedBufferStorage(bladeBuffer, static_cast<GLsizeiptr>(capacity) * bladeBytes, nullptr, 0);
 	glCreateBuffers(1, &commandBuffer);
 	glNamedBufferStorage(commandBuffer, sizeof(emptyCommand), emptyCommand, GL_DYNAMIC_STORAGE_BIT);
-	glCreateBuffers(1, &statsBuffer);
-	glNamedBufferStorage(statsBuffer, sizeof(emptyCommand), emptyCommand, GL_DYNAMIC_STORAGE_BIT | GL_MAP_READ_BIT);
+	for (StatsSlot& slot : statsRing) {
+		glCreateBuffers(1, &slot.buffer);
+		glNamedBufferStorage(slot.buffer, sizeof(emptyCommand), emptyCommand, GL_DYNAMIC_STORAGE_BIT | GL_MAP_READ_BIT);
+	}
+	statsWrite = 0;
 	//Blades come from the buffer, not from attributes, but a draw needs a vertex array
 	glCreateVertexArrays(1, &vao);
 	return true;
+}
+
+void GrassLayer::PollStatsRing()
+{
+	for (int i = 0; i < statsSlots; i++) {
+		StatsSlot& slot = statsRing[(statsWrite + i) % statsSlots];
+		if (!slot.fence) {
+			continue;
+		}
+		const GLenum state = glClientWaitSync(slot.fence, 0, 0);
+		if (state == GL_WAIT_FAILED) {
+			glDeleteSync(slot.fence);
+			slot.fence = nullptr;
+			continue;
+		}
+		if (state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) {
+			continue;
+		}
+		const auto* stats = static_cast<const GLuint*>(glMapNamedBufferRange(slot.buffer, 0, sizeof(emptyCommand), GL_MAP_READ_BIT));
+		if (stats) {
+			drawnBlades = static_cast<int>(std::min(stats[1], capacity));
+			glUnmapNamedBuffer(slot.buffer);
+		}
+		glDeleteSync(slot.fence);
+		slot.fence = nullptr;
+	}
 }
 
 bool GrassLayer::ReloadShader()
@@ -89,12 +128,7 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 		failed = true;
 		return;
 	}
-	if (statsPending) {
-		GLuint stats[4] = {};
-		glGetNamedBufferSubData(statsBuffer, 0, sizeof(stats), stats);
-		drawnBlades = static_cast<int>(std::min(stats[1], capacity));
-		statsPending = false;
-	}
+	PollStatsRing();
 
 	//Grass share and color of every material
 	glm::vec4 materialData[TerrainMaterials::maxMaterials] = {};
@@ -176,8 +210,12 @@ void GrassLayer::Draw(const ChunkWorld& chunks, Camera& camera, const LightSourc
 		glDispatchCompute((threads + 63) / 64, 1, 1);
 	}
 	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-	glCopyNamedBufferSubData(commandBuffer, statsBuffer, 0, 0, sizeof(emptyCommand));
-	statsPending = true;
+	StatsSlot& slot = statsRing[statsWrite];
+	if (!slot.fence && slot.buffer) {
+		glCopyNamedBufferSubData(commandBuffer, slot.buffer, 0, 0, sizeof(emptyCommand));
+		slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		statsWrite = (statsWrite + 1) % statsSlots;
+	}
 
 	drawShader->Bind();
 	frameUniforms.Upload(TerrainView::FrameBlock(camera, light, settings, glm::vec2(0.0f), glm::vec2(0.0f)));

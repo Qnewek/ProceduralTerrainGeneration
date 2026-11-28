@@ -8,7 +8,7 @@
 // so a world with biomes needs one pass: the noises and the biome distances are evaluated once for all outputs.
 // After a change run ProceduralTerrainGenerator.exe --gpu-check.
 
-layout(local_size_x = 32, local_size_y = 32) in;
+layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(rgba32f, binding = 0) uniform writeonly image2D colorMap;
 layout(r32i, binding = 1) uniform writeonly iimage2D idMap;
@@ -51,7 +51,7 @@ void main()
 	float height = terrainHeight(values[0], values[1], values[2]);
 	applyClimate(values, height);
 	// Rivers make their banks more humid (as in height_compute.shader, so the biome modifiers agree)
-	Channel channel;
+	Channel channel = Channel(0.0, 0.5, 0.0, 0.0);
 	if (riverMethod != RIVERS_NONE) {
 		channel = channelAt(position);
 	}

@@ -3,7 +3,7 @@
 // Generates a noise or terrain height map; the terrain optionally changed by the biome modifiers (common/biomes.glsl).
 // After a change run ProceduralTerrainGenerator.exe --gpu-check.
 
-layout(local_size_x = 32, local_size_y = 32) in;
+layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(r32f, binding = 0) uniform writeonly image2D outputMap;
 
@@ -29,7 +29,7 @@ float evaluateHeight(vec2 position)
 	if (mode == MODE_NOISE) {
 		return evaluateNoise(0, position.x, position.y);
 	}
-	Channel channel;
+	Channel channel = Channel(0.0, 0.5, 0.0, 0.0);
 	if (riverMethod != RIVERS_NONE) {
 		channel = channelAt(position);
 	}

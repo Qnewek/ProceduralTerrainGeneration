@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <vector>
@@ -59,7 +60,7 @@ namespace hydrology {
 	};
 
 	//@param waterHeight - cells below it are sea (outlets)
-	Drainage Drain(const HeightField& terrain, float waterHeight);
+	Drainage Drain(const HeightField& terrain, float waterHeight, const std::atomic<bool>* cancel = nullptr);
 
 	//Per cell, on the CPU only: downstream direction of the nearest course (unit vector along map x, y) and its slope (height per texel);
 	//foam = the steepest fall upstream of that point of the course (height per texel), fading over foamLength texels downstream of it
@@ -97,7 +98,8 @@ namespace hydrology {
 	//@param origin - map position of cell (0, 0)
 	//@param cellSize - map texels between cells
 	//@param waterHeight - sea level (TerrainConfig::WaterHeight)
-	Network Compute(const HeightField& terrain, glm::vec2 origin, float cellSize, float waterHeight, const rivers::RiverConfig& config);
+	Network Compute(const HeightField& terrain, glm::vec2 origin, float cellSize, float waterHeight, const rivers::RiverConfig& config,
+		const std::atomic<bool>* cancel = nullptr);
 
 	//Vertex of the water surface of rivers and lakes: map position (texels), surface height, flow velocity (metres per second along map x, y),
 	//slope of a river surface along its flow and the foam below falls (FlowTexel::foam), both height per texel (0 on still water and dry banks):
@@ -123,7 +125,8 @@ namespace hydrology {
 	//above lower terrain (a lake outlet, a slope beside a river) and the terrain drawn before it (depth test) cuts the shore line per pixel
 	//@param waterHeight - sea level; water not above it is left to the sea surface
 	//@param texelsPerHeight - map texels as long as the height 1 is high (TerrainGen: 1024 world units / 4 per texel), for the flow speed
-	std::vector<WaterVertex> BuildWaterMesh(const Network& network, float waterHeight, float texelsPerHeight);
+	std::vector<WaterVertex> BuildWaterMesh(const Network& network, float waterHeight, float texelsPerHeight,
+		const std::atomic<bool>* cancel = nullptr);
 
 	//Rivers and lakes of a whole map in metres (the "Imported map" mode): heights of the network and of the water are metres / mapMetresPerHeight
 	//(as TerrainGen: height 1 = 256 m), so the height parameters of RiverConfig mean the same metres on any map; lengths are map pixels and
@@ -137,7 +140,8 @@ namespace hydrology {
 	//@param pixelMetres - size of a map pixel, for the flow speed
 	//@param seaMetres - sea level; none = water leaves only over the map border
 	//@param config - REGION parameters; regionSize is ignored (the whole map)
-	MapRivers ComputeOnMap(const HeightField& metres, double pixelMetres, std::optional<float> seaMetres, const rivers::RiverConfig& config);
+	MapRivers ComputeOnMap(const HeightField& metres, double pixelMetres, std::optional<float> seaMetres, const rivers::RiverConfig& config,
+		const std::atomic<bool>* cancel = nullptr);
 
 	//The region following the camera in the infinite world jumps over a fixed grid, so a place gets the same network whichever region the camera
 	//came from, and the cells of every region lie on the same map positions (the same terrain samples)

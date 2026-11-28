@@ -90,23 +90,25 @@ public:
 private:
 	std::filesystem::path PackFolder() const { return folder / name; }
 	std::string HeightFileName(const Target& target) const;
-	//Writes a file of the pack and adds it to the manifest; on failure sets the status
-	bool WritePng(const std::filesystem::path& packFolder, const exportpack::File& file, const std::vector<uint8_t>& pixels, int width, int height,
-		int channels, exportpack::Manifest& manifest, std::string& saved);
-	bool ExportMaterials(const MaterialSource& source, const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved);
-	bool ExportBiomes(const BiomeSource& source, const std::filesystem::path& packFolder, exportpack::Manifest& manifest, std::string& saved);
 	void ExportAll(const Pack& pack);
 	void SetError(const std::string& fileName, const std::string& error, const std::string& saved);
 	//Writes the manifest of a finished export and sets the status
 	void Finish();
-	//Takes the meshes and vegetation once they are written and finishes the export
+	//Takes the background export results once finished and writes the manifest
 	void PollBackground();
 
-	//What the background thread writes; none = not asked for
+	//What the background thread writes
 	struct Background {
+		exportpack::Manifest manifest;
+		std::string saved;
+		size_t clipped = 0;
+		heightmap::Format format = heightmap::Format::PNG16;
 		std::optional<meshexport::Result> meshes;
 		std::optional<vegexport::Result> vegetation;
+		std::string errorFile;
 		std::string error;
+		std::string times;
+		bool cancelled = false;
 	};
 
 	//An export waiting for its background part, then written by Finish
@@ -140,4 +142,8 @@ private:
 	static constexpr float tileTexels[] = { 128.0f, 256.0f, 512.0f, 1024.0f, 0.0f };
 	std::string status;
 	bool statusIsError = false;
+	std::string cachedExistsKey;
+	bool cachedExists = false;
+	bool existsCacheDirty = true;
+	double lastExistsCheckTime = -1.0;
 };

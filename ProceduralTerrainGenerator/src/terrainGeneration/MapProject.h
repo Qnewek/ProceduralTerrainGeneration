@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -51,14 +52,14 @@ namespace mapproject {
 
 	//@param out - the bytes of the file, replaced on success
 	//@param error - description of the problem on failure (an empty or too large map, an original of another size, a value that is not finite)
-	bool Serialize(const Project& project, std::vector<uint8_t>& out, std::string& error);
+	bool Serialize(const Project& project, std::vector<uint8_t>& out, std::string& error, const std::atomic<bool>* cancel = nullptr);
 	//@param out - replaced only on success
-	bool Deserialize(const uint8_t* data, size_t size, Project& out, std::string& error);
+	bool Deserialize(const uint8_t* data, size_t size, Project& out, std::string& error, const std::atomic<bool>* cancel = nullptr);
 
 	//Writes through a temporary file, so a failed save keeps the previous file
-	bool Save(const std::filesystem::path& path, const Project& project, std::string& error);
+	bool Save(const std::filesystem::path& path, const Project& project, std::string& error, const std::atomic<bool>* cancel = nullptr);
 	//@param out - replaced only on success
-	bool Load(const std::filesystem::path& path, Project& out, std::string& error);
+	bool Load(const std::filesystem::path& path, Project& out, std::string& error, const std::atomic<bool>* cancel = nullptr);
 
 	//@return path ending with the project extension: added when the path has another one or none (the save dialog
 	//takes "dem.v2" as a name with the extension ".v2")

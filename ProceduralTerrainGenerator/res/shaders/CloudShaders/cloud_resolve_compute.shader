@@ -41,8 +41,12 @@ void main()
     vec3 dir = normalize(farPoint.xyz / farPoint.w - cameraPosition);
     vec3 world = cameraPosition + dir * rayDistance * unitsPerMetre;
     vec4 previous = previousViewProjection * vec4(world, 1.0);
+    if (previous.w <= 0.0) {
+        imageStore(resolved, texel, current);
+        return;
+    }
     vec2 previousUv = previous.xy / previous.w * 0.5 + 0.5;
-    if (previous.w <= 0.0 || any(lessThan(previousUv, vec2(0.0))) || any(greaterThan(previousUv, vec2(1.0)))) {
+    if (any(lessThan(previousUv, vec2(0.0))) || any(greaterThan(previousUv, vec2(1.0)))) {
         imageStore(resolved, texel, current);
         return;
     }

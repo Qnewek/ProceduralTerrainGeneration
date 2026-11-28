@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -67,9 +68,11 @@ namespace mapbiomes {
 	//Distance in metres from the centre of every texel to the nearest texel on the other side of the coast (land: height above the sea),
 	//positive on land and negative in water; +-FLT_MAX when the map has no texel of the other kind. Exact Euclidean distance transform
 	//@param pixelMetres - size of a texel along x and y
-	HeightField CoastDistance(const HeightField& metres, glm::dvec2 pixelMetres, float seaLevelMetres);
+	HeightField CoastDistance(const HeightField& metres, glm::dvec2 pixelMetres, float seaLevelMetres,
+		const std::atomic<bool>* cancel = nullptr);
 	//Local relief: max - min of the heights in the rectangle of +-max(1, round(radiusMetres / pixel)) texels along each axis, cut at the map edge
-	HeightField LocalRelief(const HeightField& metres, glm::dvec2 pixelMetres, float radiusMetres);
+	HeightField LocalRelief(const HeightField& metres, glm::dvec2 pixelMetres, float radiusMetres,
+		const std::atomic<bool>* cancel = nullptr);
 
 	//Continentalness and mountainousness of every texel, as GL_RG16F data (rows from y = 0)
 	struct ClimateMaps {
@@ -78,7 +81,8 @@ namespace mapbiomes {
 	};
 	//Continentalness = coast distance / coastMetres and mountainousness = 2 * relief / reliefMetres - 1, both clamped to [-1, 1];
 	//without a sea the continentalness is 1 everywhere. Runs on a background thread (no GL)
-	ClimateMaps ComputeClimate(const HeightField& metres, glm::dvec2 pixelMetres, std::optional<float> seaLevelMetres, const Settings& settings);
+	ClimateMaps ComputeClimate(const HeightField& metres, glm::dvec2 pixelMetres, std::optional<float> seaLevelMetres, const Settings& settings,
+		const std::atomic<bool>* cancel = nullptr);
 	//Terrain height (TerrainGen units) the climate and the ELEVATION parameter see: (metres - baseMetres) / heightUnitMetres, except the flat
 	//sea of a map of the real world (sea - 1 m <= metres <= sea), which gets WaterHeight * (1 - |continentalness|): deeper away from the coast,
 	//instead of a beach everywhere. map_biome_compute.shader does the same

@@ -5,7 +5,10 @@ const int SEGMENTS = 4;
 
 struct Blade {
     vec4 positionHeight;
-    vec4 data;
+    float angle;
+    float width;
+    uint color;
+    float lean;
 };
 layout(std430, binding = 0) readonly buffer Blades { Blade blades[]; };
 
@@ -31,10 +34,10 @@ void main()
     Blade blade = blades[gl_InstanceID];
     vec3 base = blade.positionHeight.xyz;
     float height = blade.positionHeight.w;
-    float angle = blade.data.x;
-    float width = blade.data.y;
-    vec4 color = unpackUnorm4x8(floatBitsToUint(blade.data.z));
-    float lean = blade.data.w;
+    float angle = blade.angle;
+    float width = blade.width;
+    vec4 color = unpackUnorm4x8(blade.color);
+    float lean = blade.lean;
 
     int pair = gl_VertexID / 2;
     bool tip = pair >= SEGMENTS;

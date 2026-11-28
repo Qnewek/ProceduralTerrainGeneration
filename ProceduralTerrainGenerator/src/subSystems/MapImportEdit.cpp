@@ -376,13 +376,13 @@ void MapImportSys::UpdateRivers()
 	}
 	const uint64_t version = mapVersion;
 	try {
-		riverJob.Start([metres = WorkingMetres(), pixel = pixelMetres.x, sea = seaLevelMetres, config = riverConfig, version]() {
+		riverJob.Start([metres = WorkingMetres(), pixel = pixelMetres.x, sea = seaLevelMetres, config = riverConfig, version](const auto& cancel) {
 			RiverResult result;
 			result.version = version;
 			auto start = std::chrono::steady_clock::now();
 			//An exception would come back in future.get() on the main thread and end the app
 			try {
-				result.rivers = hydrology::ComputeOnMap(metres, pixel, sea, config);
+				result.rivers = hydrology::ComputeOnMap(metres, pixel, sea, config, cancel.get());
 			}
 			catch (const std::bad_alloc&) {
 				result.rivers = hydrology::MapRivers();

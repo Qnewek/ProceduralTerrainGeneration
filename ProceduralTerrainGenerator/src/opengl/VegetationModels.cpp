@@ -157,6 +157,17 @@ struct VegetationModels::Preview {
 	bool autoRotate = true;
 	bool wireframe = false;
 	double lastTime = 0.0;
+	int renderedModel = -1;
+	int renderedVariant = -1;
+	int renderedLod = -1;
+	float renderedYaw = 0.0f;
+	float renderedPitch = 0.0f;
+	float renderedNormalStrength = -1.0f;
+	float renderedSpecularStrength = -1.0f;
+	glm::vec3 renderedLightDir = glm::vec3(0.0f);
+	bool renderedWireframe = false;
+	bool renderedReady = false;
+	bool valid = false;
 
 	Preview() = default;
 	Preview(const Preview&) = delete;
@@ -179,6 +190,11 @@ VegetationModels::~VegetationModels()
 	for (std::thread& worker : workers) {
 		worker.join();
 	}
+	for (const BakeJob& job : bakeQueue) {
+		glDeleteTextures(1, &job.albedo);
+		glDeleteTextures(1, &job.normal);
+	}
+	bakeQueue.clear();
 	for (Model& model : models) {
 		glDeleteVertexArrays(1, &model.vao);
 		glDeleteBuffers(1, &model.vertexBuffer);
@@ -424,21 +440,24 @@ void VegetationModels::Install(size_t index, Loaded& loaded)
 		model.albedo.push_back(CreateTexture(maps.width, maps.height, maps.albedo.data(), true));
 		model.detail.push_back(CreateTexture(maps.width, maps.height, maps.detail.data(), true));
 	}
-	BakeImpostors(index);
+	tablesVersion++;
+	EnqueueImpostorBake(index);
 	std::cout << "[LOG] VegetationModels: " << model.name << " ready in " << static_cast<int>(model.loadMs) << " ms"
 		<< (model.fromCache ? " (cache)" : " (levels built)") << std::endl;
 }
 
-void VegetationModels::BakeImpostors(size_t index)
+void VegetationModels::EnqueueImpostorBake(size_t index)
 {
-	Model& model = models[index];
+	const Model& model = models[index];
 	if (model.kind != "tree" || model.variants.empty() || static_cast<int>(model.variants.size()) > maxImpostorVariants) {
 		return;
 	}
 	const int size = ImpostorSize();
 	const int layers = static_cast<int>(model.variants.size());
 	const int levels = 1 + static_cast<int>(std::floor(std::log2(static_cast<float>(size))));
-	for (GLuint* texture : { &model.impostorAlbedo, &model.impostorNormal }) {
+	BakeJob job;
+	job.modelIndex = index;
+	for (GLuint* texture : { &job.albedo, &job.normal }) {
 		glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, texture);
 		glTextureStorage3D(*texture, levels, GL_RGBA8, size, size, layers);
 		glTextureParameteri(*texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -454,7 +473,16 @@ void VegetationModels::BakeImpostors(size_t index)
 		const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
 		glNamedFramebufferDrawBuffers(bakeFramebuffer, 2, buffers);
 	}
+	bakeQueue.push_back(job);
+}
 
+void VegetationModels::StepImpostorBaking(int maxViews)
+{
+	if (bakeQueue.empty() || maxViews <= 0) {
+		return;
+	}
+	const int size = ImpostorSize();
+	const int totalViews = impostorFrames * impostorFrames;
 	GLint viewport[4], framebuffer = 0;
 	GLfloat clearColor[4];
 	glGetIntegerv(GL_VIEWPORT, viewport);
@@ -470,22 +498,41 @@ void VegetationModels::BakeImpostors(size_t index)
 	//Unused while baking (the albedo is unlit), but BeginDraw sets its uniforms
 	LightSource light;
 
-	for (int v = 0; v < layers; v++) {
-		glNamedFramebufferTextureLayer(bakeFramebuffer, GL_COLOR_ATTACHMENT0, model.impostorAlbedo, 0, v);
-		glNamedFramebufferTextureLayer(bakeFramebuffer, GL_COLOR_ATTACHMENT1, model.impostorNormal, 0, v);
-		if (v == 0 && glCheckNamedFramebufferStatus(bakeFramebuffer, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-			std::cout << "[ERROR] VegetationModels: the impostor framebuffer is incomplete" << std::endl;
-			break;
-		}
-		glViewport(0, 0, size, size);
-		//Transparent black outside the model: the mip levels then hold colors premultiplied by the coverage
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		glm::vec3 center;
-		float radius;
-		BoundingSphere(model.variants[v], center, radius);
-		const glm::mat4 projection = glm::ortho(-radius, radius, -radius, radius, radius * 0.5f, radius * 3.5f);
-		for (int j = 0; j < impostorFrames; j++) {
-			for (int i = 0; i < impostorFrames; i++) {
+	int viewsRemaining = maxViews;
+	size_t boundModel = SIZE_MAX;
+	int boundVariant = -1;
+	while (!bakeQueue.empty() && viewsRemaining > 0) {
+		BakeJob& job = bakeQueue.front();
+		Model& model = models[job.modelIndex];
+		const int layers = static_cast<int>(model.variants.size());
+		bool incomplete = false;
+		while (job.nextVariant < layers && viewsRemaining > 0) {
+			const int v = job.nextVariant;
+			if (boundModel != job.modelIndex || boundVariant != v) {
+				glNamedFramebufferTextureLayer(bakeFramebuffer, GL_COLOR_ATTACHMENT0, job.albedo, 0, v);
+				glNamedFramebufferTextureLayer(bakeFramebuffer, GL_COLOR_ATTACHMENT1, job.normal, 0, v);
+				boundModel = job.modelIndex;
+				boundVariant = v;
+				if (job.nextView == 0 && v == 0 && glCheckNamedFramebufferStatus(bakeFramebuffer, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+					std::cout << "[ERROR] VegetationModels: the impostor framebuffer is incomplete" << std::endl;
+					incomplete = true;
+					break;
+				}
+			}
+			if (job.nextView == 0) {
+				glViewport(0, 0, size, size);
+				//Transparent black outside the model: the mip levels then hold colors premultiplied by the coverage
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+			}
+			glm::vec3 center;
+			float radius;
+			BoundingSphere(model.variants[v], center, radius);
+			const glm::mat4 projection = glm::ortho(-radius, radius, -radius, radius, radius * 0.5f, radius * 3.5f);
+			//Use LOD1 (fallback LOD0) for 128x128 impostor cells
+			const int bakeLod = model.variants[v].lods.size() > 1 ? 1 : 0;
+			while (job.nextView < totalViews && viewsRemaining > 0) {
+				const int i = job.nextView % impostorFrames;
+				const int j = job.nextView / impostorFrames;
 				const glm::vec3 direction = impostor::FrameDirection(i, j, impostorFrames);
 				glm::vec3 right, up;
 				impostor::FrameAxes(direction, right, up);
@@ -493,14 +540,32 @@ void VegetationModels::BakeImpostors(size_t index)
 				glViewport(i * impostorCell, j * impostorCell, impostorCell, impostorCell);
 				BeginDraw(FrameUniforms::Make(glm::lookAt(eye, center, up), projection, eye, light, false, 0.0f, 1.0f), glm::mat4(1.0f), 1.0f);
 				shader->SetUniform1i("bake", 1);
-				Draw(static_cast<int>(index), v, 0, 0, 1);
+				Draw(static_cast<int>(job.modelIndex), v, bakeLod, 0, 1);
+				job.nextView++;
+				viewsRemaining--;
+			}
+			if (job.nextView >= totalViews) {
+				job.nextView = 0;
+				job.nextVariant++;
 			}
 		}
+		if (incomplete) {
+			glDeleteTextures(1, &job.albedo);
+			glDeleteTextures(1, &job.normal);
+			bakeQueue.erase(bakeQueue.begin());
+			continue;
+		}
+		if (job.nextVariant >= layers) {
+			glGenerateTextureMipmap(job.albedo);
+			glGenerateTextureMipmap(job.normal);
+			model.impostorAlbedo = job.albedo;
+			model.impostorNormal = job.normal;
+			tablesVersion++;
+			bakeQueue.erase(bakeQueue.begin());
+		}
 	}
-	shader->SetUniform1i("bake", 0);
-	glGenerateTextureMipmap(model.impostorAlbedo);
-	glGenerateTextureMipmap(model.impostorNormal);
 
+	shader->SetUniform1i("bake", 0);
 	glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
 	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 	glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
@@ -594,6 +659,17 @@ void VegetationModels::Update()
 	for (auto& [index, loaded] : ready) {
 		Install(index, *loaded);
 	}
+	StepImpostorBaking();
+}
+
+bool VegetationModels::ReloadShader()
+{
+	const bool mesh = shader && shader->Reload();
+	const bool impostors = impostorShader && impostorShader->Reload();
+	if (preview) {
+		preview->valid = false;
+	}
+	return mesh && impostors;
 }
 
 int VegetationModels::LoadingCount() const
@@ -647,7 +723,27 @@ void VegetationModels::DrawPreview(const LightSource& light)
 		p.yaw += static_cast<float>(now - p.lastTime) * 0.5f;
 	}
 	p.lastTime = now;
+	const Model& model = models[p.selected];
+	const bool ready = model.state == State::READY && p.variant >= 0 && p.variant < static_cast<int>(model.variants.size());
+	const glm::vec3 lightDir = light.GetDirection();
+	if (!p.autoRotate && p.valid && p.renderedModel == p.selected && p.renderedVariant == p.variant && p.renderedLod == p.lod
+		&& p.renderedYaw == p.yaw && p.renderedPitch == p.pitch && p.renderedWireframe == p.wireframe
+		&& p.renderedNormalStrength == normalStrength && p.renderedSpecularStrength == specularStrength
+		&& p.renderedLightDir == lightDir && p.renderedReady == ready) {
+		return;
+	}
 	RenderPreview(p.selected, p.variant, p.lod, p.yaw, p.pitch, p.wireframe, light);
+	p.renderedModel = p.selected;
+	p.renderedVariant = p.variant;
+	p.renderedLod = p.lod;
+	p.renderedYaw = p.yaw;
+	p.renderedPitch = p.pitch;
+	p.renderedWireframe = p.wireframe;
+	p.renderedNormalStrength = normalStrength;
+	p.renderedSpecularStrength = specularStrength;
+	p.renderedLightDir = lightDir;
+	p.renderedReady = ready;
+	p.valid = true;
 }
 
 std::vector<unsigned char> VegetationModels::PreviewImage(int modelIndex, int variant, int lod, float yaw, float pitch, bool wireframe, const LightSource& light)
@@ -795,17 +891,22 @@ void VegetationModels::ImGuiDraw(const LightSource& light)
 	ImGui::SliderFloat("Normal strength", &normalStrength, 0.0f, 2.0f);
 	ImGui::SliderFloat("Specular", &specularStrength, 0.0f, 1.0f);
 
-	DrawPreview(light);
 	const float side = std::min(ImGui::GetContentRegionAvail().x, static_cast<float>(previewSize));
 	//An invisible button under the image, so dragging it turns the model
 	const ImVec2 corner = ImGui::GetCursorScreenPos();
 	ImGui::InvisibleButton("preview", ImVec2(side, side));
-	ImGui::GetWindowDrawList()->AddImage(static_cast<ImTextureID>(static_cast<uintptr_t>(p.color)), corner,
-		ImVec2(corner.x + side, corner.y + side), ImVec2(0, 1), ImVec2(1, 0));
 	if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
 		const ImVec2 delta = ImGui::GetIO().MouseDelta;
 		p.yaw -= delta.x * 0.01f;
 		p.pitch = std::clamp(p.pitch + delta.y * 0.01f, -1.2f, 1.4f);
 		p.autoRotate = false;
 	}
+	if (ImGui::IsRectVisible(corner, ImVec2(corner.x + side, corner.y + side))) {
+		DrawPreview(light);
+	}
+	else {
+		p.lastTime = ImGui::GetTime();
+	}
+	ImGui::GetWindowDrawList()->AddImage(static_cast<ImTextureID>(static_cast<uintptr_t>(p.color)), corner,
+		ImVec2(corner.x + side, corner.y + side), ImVec2(0, 1), ImVec2(1, 0));
 }

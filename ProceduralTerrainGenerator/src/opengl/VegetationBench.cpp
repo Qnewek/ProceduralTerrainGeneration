@@ -207,11 +207,12 @@ namespace {
 			std::cout << "[ERROR] Initialization failed" << std::endl;
 			return -1;
 		}
-		while (models.LoadingCount() > 0) {
+		while (models.LoadingCount() > 0 || models.IsBakingImpostors()) {
 			models.Update();
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			if (models.LoadingCount() > 0) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			}
 		}
-		models.Update();
 
 		const float renderDistance = viewMetres > 0.0f ? viewMetres * vegetation::unitsPerMetre : defaultRenderDistance;
 		glm::vec2 forest, direction(1.0f, 0.0f);

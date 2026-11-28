@@ -6,7 +6,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
+#include <optional>
 #include <string>
 
 #include "NestedSpline.h"
@@ -16,7 +18,7 @@
 namespace {
 	constexpr int splineSamples = 1024;
 	//Size of the group in the shaders
-	constexpr int localSize = 32;
+	constexpr int localSize = 16;
 	//A long dispatch can trigger the Windows GPU watchdog and freezes the desktop, so large maps go in parts
 	constexpr int tileSize = 1024;
 
@@ -57,6 +59,55 @@ namespace {
 	};
 	static_assert(sizeof(GpuBiomeEntry) == 112);
 
+	bool EqualNoise(const noise::NoiseConfigParameters& a, const noise::NoiseConfigParameters& b)
+	{
+		return a.xoffset == b.xoffset && a.yoffset == b.yoffset && a.resolution == b.resolution && a.seed == b.seed
+			&& a.octaves == b.octaves && a.scale == b.scale && a.constrast == b.constrast && a.redistribution == b.redistribution
+			&& a.lacunarity == b.lacunarity && a.persistance == b.persistance && a.revertGain == b.revertGain && a.option == b.option
+			&& a.Ridge == b.Ridge && a.RidgeGain == b.RidgeGain && a.RidgeOffset == b.RidgeOffset
+			&& a.island == b.island && a.mixPower == b.mixPower && a.islandType == b.islandType && a.symmetrical == b.symmetrical
+			&& a.warpStrength == b.warpStrength && a.warpScale == b.warpScale && a.slopeErosion == b.slopeErosion
+			&& a.terraceSteps == b.terraceSteps && a.terraceSharpness == b.terraceSharpness;
+	}
+
+	bool EqualSpline(const SplinePoints& a, const SplinePoints& b)
+	{
+		return a.cubic == b.cubic && a.x == b.x && a.y == b.y;
+	}
+
+	bool EqualNestedCurve(const NestedCurve& a, const NestedCurve& b);
+
+	bool EqualNestedPoint(const NestedPoint& a, const NestedPoint& b)
+	{
+		if (a.x != b.x || a.y != b.y || a.sub.size() != b.sub.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < a.sub.size(); i++) {
+			if (!EqualNestedCurve(a.sub[i], b.sub[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool EqualNestedCurve(const NestedCurve& a, const NestedCurve& b)
+	{
+		if (a.cubic != b.cubic || a.points.size() != b.points.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < a.points.size(); i++) {
+			if (!EqualNestedPoint(a.points[i], b.points[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool EqualNestedTerrain(const NestedTerrain& a, const NestedTerrain& b)
+	{
+		return a.seaLevel == b.seaLevel && EqualNestedCurve(a.root, b.root);
+	}
+
 	void SetPermutation(uint32_t* permutations, int index, int seed)
 	{
 		std::array<uint8_t, 256> perm;
@@ -95,37 +146,26 @@ namespace {
 		std::copy(flat.knots.begin(), flat.knots.end(), input.nestedKnots);
 	}
 
-	//Fills the splines or nested curves the terrain method uses (none for LINEAR_COMBINE)
-	//@return the mode of terrain.glsl for the method
-	int SetTerrainSplines(GpuWorldInput& input, const TerrainConfig& config)
-	{
-		if (config.method == EvaluationMethod::LINEAR_COMBINE) {
-			return MODE_LINEAR;
-		}
-		if (config.method == EvaluationMethod::NESTED) {
-			SetNestedCurves(input, config);
-			return MODE_NESTED;
-		}
-		float* splines = input.splines;
-		const WorldGenParameter components[] = { WorldGenParameter::CONTINENTALNESS, WorldGenParameter::MOUNTAINOUSNESS, WorldGenParameter::WEIRDNESS };
-		for (int i = 0; i < 3; i++) {
-			const std::vector<float> samples = SampleSpline(config.MethodSpline(components[i]), splineSamples);
-			std::copy(samples.begin(), samples.end(), splines + i * splineSamples);
-		}
-		return config.method == EvaluationMethod::LAYERED ? MODE_LAYERED : MODE_SPLINE;
-	}
-
 	//Runs the bound shader over the texels from (x0, y0) to before (x1, y1) in parts; it reads the part from the tileOrigin uniform
 	//and must skip texels past the end itself
 	void DispatchRect(Shader& shader, int x0, int y0, int x1, int y1)
 	{
-		const unsigned int groups = (tileSize + localSize - 1) / localSize;
+		if (x1 <= x0 || y1 <= y0) {
+			return;
+		}
+		const bool multiTile = (x1 - x0) > tileSize || (y1 - y0) > tileSize;
 		for (int y = y0; y < y1; y += tileSize) {
+			const int tileEndY = std::min(y + tileSize, y1);
+			const GLuint groupsY = static_cast<GLuint>((tileEndY - y + localSize - 1) / localSize);
 			for (int x = x0; x < x1; x += tileSize) {
+				const int tileEndX = std::min(x + tileSize, x1);
+				const GLuint groupsX = static_cast<GLuint>((tileEndX - x + localSize - 1) / localSize);
 				shader.SetUniform2i("tileOrigin", x, y);
-				glDispatchCompute(groups, groups, 1);
-				//Lets the driver submit each part separately
-				glFlush();
+				glDispatchCompute(groupsX, groupsY, 1);
+				if (multiTile) {
+					//Lets the driver submit each part separately
+					glFlush();
+				}
 			}
 		}
 		//Makes the result visible to sampling in shaders and to reading the texture back
@@ -150,24 +190,6 @@ namespace {
 		shader.SetUniform2f("origin", area.origin.x, area.origin.y);
 		shader.SetUniform1f("sampleStep", area.step);
 		shader.SetUniform2i("islandSize", islandSize.x, islandSize.y);
-	}
-
-	//Fills the noises, permutation tables and splines of the terrain and, if given, of the biomes
-	//@return the mode of terrain.glsl for the terrain method
-	int FillWorldInput(GpuWorldInput& input, const TerrainConfig& terrain, const BiomeConfig* biomes, const RiverInput* rivers)
-	{
-		SetNoise(input.noises, input.permutations, 0, terrain.continentalness);
-		SetNoise(input.noises, input.permutations, 1, terrain.mountainousness);
-		SetNoise(input.noises, input.permutations, 2, terrain.weirdness);
-		if (biomes) {
-			SetNoise(input.noises, input.permutations, 3, biomes->temperature);
-			SetNoise(input.noises, input.permutations, 4, biomes->humidity);
-			SetPermutation(input.permutations, detailTable, biomes->detailSeed);
-		}
-		if (rivers && rivers->config.method == rivers::Method::NOISE) {
-			SetPermutation(input.permutations, riverTable, rivers->config.noiseSeed);
-		}
-		return SetTerrainSplines(input, terrain);
 	}
 
 	//Values of RIVERS_* in common/rivers.glsl
@@ -215,9 +237,76 @@ namespace {
 	}
 }
 
+struct GpuHeightGenerator::Cache {
+	GpuWorldInput worldInput{};
+	bool worldUploaded = false;
+	std::optional<noise::NoiseConfigParameters> noises[5];
+	std::optional<int> detailSeed;
+	std::optional<int> riverSeed;
+	std::optional<SplinePoints> splines[3];
+	std::optional<NestedTerrain> nested;
+	std::vector<GpuBiomeEntry> biomes;
+	size_t biomeBufferCapacity = 0;
+
+	bool UpdateNoiseSlot(int slot, const noise::NoiseConfigParameters& n)
+	{
+		if (noises[slot] && EqualNoise(*noises[slot], n)) {
+			return false;
+		}
+		SetNoise(worldInput.noises, worldInput.permutations, slot, n);
+		noises[slot] = n;
+		return true;
+	}
+
+	bool UpdatePermutationSlot(int index, std::optional<int>& cachedSeed, int seed)
+	{
+		if (cachedSeed && *cachedSeed == seed) {
+			return false;
+		}
+		SetPermutation(worldInput.permutations, index, seed);
+		cachedSeed = seed;
+		return true;
+	}
+
+	int UpdateTerrainSplines(const TerrainConfig& config, bool& dirty)
+	{
+		if (config.method == EvaluationMethod::LINEAR_COMBINE) {
+			return MODE_LINEAR;
+		}
+		if (config.method == EvaluationMethod::NESTED) {
+			if (!nested || !EqualNestedTerrain(*nested, config.nested)) {
+				SetNestedCurves(worldInput, config);
+				nested = config.nested;
+				dirty = true;
+			}
+			return MODE_NESTED;
+		}
+		const WorldGenParameter components[] = { WorldGenParameter::CONTINENTALNESS, WorldGenParameter::MOUNTAINOUSNESS, WorldGenParameter::WEIRDNESS };
+		for (int i = 0; i < 3; i++) {
+			const SplinePoints& sp = config.MethodSpline(components[i]);
+			if (!splines[i] || !EqualSpline(*splines[i], sp)) {
+				const std::vector<float> samples = SampleSpline(sp, splineSamples);
+				std::copy(samples.begin(), samples.end(), worldInput.splines + i * splineSamples);
+				splines[i] = sp;
+				dirty = true;
+			}
+		}
+		return config.method == EvaluationMethod::LAYERED ? MODE_LAYERED : MODE_SPLINE;
+	}
+
+	void FlushWorldInput(unsigned int buffer, bool dirty)
+	{
+		if (dirty || !worldUploaded) {
+			glNamedBufferSubData(buffer, 0, sizeof(GpuWorldInput), &worldInput);
+			worldUploaded = true;
+		}
+	}
+};
+
 void GpuHeightGenerator::UploadBiomeTable(const BiomeConfig& biomes)
 {
 	std::vector<GpuBiomeEntry> entries;
+	entries.reserve(biomes.table.size());
 	for (const biome::Biome& b : biomes.table) {
 		GpuBiomeEntry& e = entries.emplace_back();
 		for (int i = 0; i < biome::PARAMETER_COUNT; i++) {
@@ -242,8 +331,19 @@ void GpuHeightGenerator::UploadBiomeTable(const BiomeConfig& biomes)
 			e.materialWeights[l] = layerSum > 0.0f ? b.materials[l].weight / layerSum : 0.0f;
 		}
 	}
-	//The number of biomes can change, so the buffer gets new storage on every use
-	glNamedBufferData(biomeTable, entries.size() * sizeof(GpuBiomeEntry), entries.data(), GL_STREAM_DRAW);
+	if (cache->biomeBufferCapacity > 0 && entries.size() == cache->biomes.size()
+		&& (entries.empty() || std::memcmp(entries.data(), cache->biomes.data(), entries.size() * sizeof(GpuBiomeEntry)) == 0)) {
+		return;
+	}
+	const size_t bytes = std::max<size_t>(entries.size() * sizeof(GpuBiomeEntry), sizeof(GpuBiomeEntry));
+	if (bytes > cache->biomeBufferCapacity) {
+		glNamedBufferData(biomeTable, static_cast<GLsizeiptr>(bytes), nullptr, GL_DYNAMIC_DRAW);
+		cache->biomeBufferCapacity = bytes;
+	}
+	if (!entries.empty()) {
+		glNamedBufferSubData(biomeTable, 0, static_cast<GLsizeiptr>(entries.size() * sizeof(GpuBiomeEntry)), entries.data());
+	}
+	cache->biomes = std::move(entries);
 }
 
 void GpuHeightGenerator::RunHeightShader(int mode, bool modify, const MapArea& area, TextureClass& target, const RiverInput* rivers, float waterHeight)
@@ -260,6 +360,10 @@ void GpuHeightGenerator::RunHeightShader(int mode, bool modify, const MapArea& a
 	}
 	target.BindImage(0, GL_WRITE_ONLY);
 	DispatchTiles(shader, target.GetWidth(), target.GetHeight());
+}
+
+GpuHeightGenerator::GpuHeightGenerator() : cache(std::make_unique<Cache>())
+{
 }
 
 GpuHeightGenerator::~GpuHeightGenerator()
@@ -310,20 +414,28 @@ void GpuHeightGenerator::PollMeasure(double& ms)
 
 void GpuHeightGenerator::GenerateNoise(const noise::NoiseConfigParameters& config, const MapArea& area, TextureClass& target)
 {
-	//Uninitialized on purpose: the shader reads only what is set for the mode
-	auto input = std::make_unique_for_overwrite<GpuWorldInput>();
-	SetNoise(input->noises, input->permutations, 0, config);
-	glNamedBufferSubData(worldInput, 0, sizeof(GpuWorldInput), input.get());
+	const bool dirty = cache->UpdateNoiseSlot(0, config);
+	cache->FlushWorldInput(worldInput, dirty);
 	RunHeightShader(MODE_NOISE, false, area, target);
 }
 
 void GpuHeightGenerator::GenerateTerrain(const TerrainConfig& config, const MapArea& area, TextureClass& target, const BiomeConfig* biomes,
 	const RiverInput* rivers)
 {
-	auto input = std::make_unique_for_overwrite<GpuWorldInput>();
 	const bool modify = biomes && biomes->modifyTerrain;
-	const int mode = FillWorldInput(*input, config, modify ? biomes : nullptr, rivers);
-	glNamedBufferSubData(worldInput, 0, sizeof(GpuWorldInput), input.get());
+	bool dirty = cache->UpdateNoiseSlot(0, config.continentalness);
+	dirty |= cache->UpdateNoiseSlot(1, config.mountainousness);
+	dirty |= cache->UpdateNoiseSlot(2, config.weirdness);
+	if (modify) {
+		dirty |= cache->UpdateNoiseSlot(3, biomes->temperature);
+		dirty |= cache->UpdateNoiseSlot(4, biomes->humidity);
+		dirty |= cache->UpdatePermutationSlot(detailTable, cache->detailSeed, biomes->detailSeed);
+	}
+	if (rivers && rivers->config.method == rivers::Method::NOISE) {
+		dirty |= cache->UpdatePermutationSlot(riverTable, cache->riverSeed, rivers->config.noiseSeed);
+	}
+	const int mode = cache->UpdateTerrainSplines(config, dirty);
+	cache->FlushWorldInput(worldInput, dirty);
 	heightShader->Bind();
 	heightShader->SetUniform3fv("layered", glm::vec3(config.seaLevel, config.coastWidth, config.mountainShare));
 	if (modify) {
@@ -373,11 +485,10 @@ void GpuHeightGenerator::GenerateMapBiomes(const mapbiomes::Settings& settings, 
 {
 	const BiomeConfig& biomes = settings.config;
 	//Only the noises of temperature and humidity and the table of the material patches are read
-	auto worldData = std::make_unique_for_overwrite<GpuWorldInput>();
-	SetNoise(worldData->noises, worldData->permutations, 3, biomes.temperature);
-	SetNoise(worldData->noises, worldData->permutations, 4, biomes.humidity);
-	SetPermutation(worldData->permutations, detailTable, biomes.detailSeed);
-	glNamedBufferSubData(worldInput, 0, sizeof(GpuWorldInput), worldData.get());
+	bool dirty = cache->UpdateNoiseSlot(3, biomes.temperature);
+	dirty |= cache->UpdateNoiseSlot(4, biomes.humidity);
+	dirty |= cache->UpdatePermutationSlot(detailTable, cache->detailSeed, biomes.detailSeed);
+	cache->FlushWorldInput(worldInput, dirty);
 	UploadBiomeTable(biomes);
 
 	Shader& shader = *mapBiomeShader;
@@ -448,9 +559,17 @@ void GpuHeightGenerator::GenerateMapBiomes(const mapbiomes::Settings& settings, 
 void GpuHeightGenerator::RunBiomeShader(const BiomeConfig& biomes, const TerrainConfig& terrain, const MapArea& area, TextureClass& colors, TextureClass& ids,
 	TextureClass* splat, TextureClass* height, const RiverInput* rivers)
 {
-	auto input = std::make_unique_for_overwrite<GpuWorldInput>();
-	const int mode = FillWorldInput(*input, terrain, &biomes, rivers);
-	glNamedBufferSubData(worldInput, 0, sizeof(GpuWorldInput), input.get());
+	bool dirty = cache->UpdateNoiseSlot(0, terrain.continentalness);
+	dirty |= cache->UpdateNoiseSlot(1, terrain.mountainousness);
+	dirty |= cache->UpdateNoiseSlot(2, terrain.weirdness);
+	dirty |= cache->UpdateNoiseSlot(3, biomes.temperature);
+	dirty |= cache->UpdateNoiseSlot(4, biomes.humidity);
+	dirty |= cache->UpdatePermutationSlot(detailTable, cache->detailSeed, biomes.detailSeed);
+	if (rivers && rivers->config.method == rivers::Method::NOISE) {
+		dirty |= cache->UpdatePermutationSlot(riverTable, cache->riverSeed, rivers->config.noiseSeed);
+	}
+	const int mode = cache->UpdateTerrainSplines(terrain, dirty);
+	cache->FlushWorldInput(worldInput, dirty);
 	UploadBiomeTable(biomes);
 
 	Shader& shader = *biomeShader;

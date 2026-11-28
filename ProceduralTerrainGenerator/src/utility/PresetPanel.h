@@ -39,4 +39,8 @@ private:
 	bool listed = false;
 	std::string status;
 	bool statusIsError = false;
+	std::string cachedExistsName;
+	bool cachedExists = false;
+	bool existsCacheDirty = true;
+	double lastExistsCheckTime = -1.0;
 };

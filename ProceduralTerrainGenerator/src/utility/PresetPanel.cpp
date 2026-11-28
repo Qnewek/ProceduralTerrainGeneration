@@ -25,6 +25,7 @@ void PresetPanel::Refresh()
 		selected.clear();
 	}
 	listed = true;
+	existsCacheDirty = true;
 }
 
 std::filesystem::path PresetPanel::SavePath() const
@@ -38,6 +39,7 @@ void PresetPanel::ReportSaved()
 	selected = SavePath();
 	status = "Saved: " + DisplayName(selected);
 	statusIsError = false;
+	existsCacheDirty = true;
 }
 
 void PresetPanel::ReportLoaded()
@@ -85,9 +87,19 @@ PresetPanel::Action PresetPanel::ImGuiDraw()
 	}
 
 	ImGui::InputText("Name", name, sizeof(name));
-	bool validName = preset::IsValidName(name);
-	std::error_code ec;
-	bool exists = validName && std::filesystem::exists(SavePath(), ec);
+	const bool validName = preset::IsValidName(name);
+	bool exists = false;
+	if (validName) {
+		const double now = ImGui::GetTime();
+		if (existsCacheDirty || cachedExistsName != name || now - lastExistsCheckTime >= 2.0 || now < lastExistsCheckTime) {
+			std::error_code ec;
+			cachedExists = std::filesystem::exists(SavePath(), ec);
+			cachedExistsName = name;
+			existsCacheDirty = false;
+			lastExistsCheckTime = now;
+		}
+		exists = cachedExists;
+	}
 	ImGui::BeginDisabled(!validName);
 	if (ImGui::Button(exists ? "Overwrite" : "Save")) {
 		action = Action::SAVE;

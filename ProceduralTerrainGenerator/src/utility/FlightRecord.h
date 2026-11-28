@@ -47,6 +47,10 @@ public:
 		hasCamera = true;
 		frameTimes.push_back(frameMs);
 		totalMs += frameMs;
+		worstFrameMs = std::max(worstFrameMs, frameMs);
+		if (frameMs > slowFrameMs) {
+			slowFrames++;
+		}
 		holeFrames += holeInView ? 1 : 0;
 	}
 
@@ -54,19 +58,23 @@ public:
 	double Seconds() const { return totalMs / 1000.0; }
 	//@return 0 without frames
 	double AverageFps() const { return totalMs > 0.0 ? 1000.0 * static_cast<double>(frameTimes.size()) / totalMs : 0.0; }
-	double WorstFrameMs() const { return frameTimes.empty() ? 0.0 : *std::max_element(frameTimes.begin(), frameTimes.end()); }
+	double WorstFrameMs() const { return worstFrameMs; }
 	//Frame time that 99% of the frames do not exceed
 	double Percentile99Ms() const
 	{
 		if (frameTimes.empty()) {
 			return 0.0;
 		}
-		std::vector<double> sorted = frameTimes;
-		const size_t index = std::min(sorted.size() - 1, sorted.size() * 99 / 100);
-		std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(index), sorted.end());
-		return sorted[index];
+		if (cachedP99Count != frameTimes.size()) {
+			std::vector<double> sorted = frameTimes;
+			const size_t index = std::min(sorted.size() - 1, sorted.size() * 99 / 100);
+			std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(index), sorted.end());
+			cachedP99 = sorted[index];
+			cachedP99Count = frameTimes.size();
+		}
+		return cachedP99;
 	}
-	size_t SlowFrames() const { return static_cast<size_t>(std::count_if(frameTimes.begin(), frameTimes.end(), [](double ms) { return ms > slowFrameMs; })); }
+	size_t SlowFrames() const { return slowFrames; }
 	size_t HoleFrames() const { return holeFrames; }
 	//World units per second
 	double AverageSpeed() const { return totalMs > 0.0 ? distance / Seconds() : 0.0; }
@@ -77,7 +85,11 @@ private:
 	bool recording = false;
 	std::vector<double> frameTimes;
 	double totalMs = 0.0;
+	double worstFrameMs = 0.0;
+	size_t slowFrames = 0;
 	size_t holeFrames = 0;
+	mutable size_t cachedP99Count = 0;
+	mutable double cachedP99 = 0.0;
 	bool hasCamera = false;
 	glm::vec3 lastCamera = glm::vec3(0.0f);
 	double distance = 0.0, maxSpeed = 0.0;

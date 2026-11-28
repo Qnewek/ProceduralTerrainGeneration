@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 
 #include <GL/glew.h>
@@ -41,4 +42,8 @@ private:
 	std::unique_ptr<VertexArray> vao;
 	GLuint transmittance = 0, skyView = 0;
 	bool transmittanceReady = false;
+	glm::vec3 lastSunDirection = glm::vec3(0.0f);
+	float lastHeightKm = -1.0f;
+	uint64_t shaderGeneration = 1;
+	uint64_t cachedShaderGeneration = 0;
 };

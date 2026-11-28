@@ -219,11 +219,15 @@ void main()
 {
     float metre = unitsPerMetre * modelScale;     //view space units per metre
     vec2 screenUV = (gl_FragCoord.xy - viewportRect.xy) / viewportRect.zw;
+    //Compute screen-space derivatives in uniform control flow before any discard
+    vec2 p = WaterXZ / unitsPerMetre;
+    vec2 footprint2 = fwidth(p);
+    float footprint = max(footprint2.x, footprint2.y);
+    vec3 rawFaceNormal = cross(dFdx(FragPos), dFdy(FragPos));
+    bool outsideClip = false;
     float depth;
     if (meshWater) {
-        if (any(lessThan(WaterXZ, clipRect.xy)) || any(greaterThan(WaterXZ, clipRect.zw))) {
-            discard;
-        }
+        outsideClip = any(lessThan(WaterXZ, clipRect.xy)) || any(greaterThan(WaterXZ, clipRect.zw));
         //Vertical depth down to what the copied scene shows here (nothing drawn = deep)
         float groundY = (inverseView * vec4(sceneViewPosition(screenUV), 1.0)).y;
         depth = texture(sceneDepth, screenUV).r >= 1.0 ? 100.0 : (FragPos.y - groundY) / metre;
@@ -232,15 +236,13 @@ void main()
         float ground = texture(heightMap, MapUV).r * heightScale;
         depth = (waterLevel - ground) / unitsPerMetre;
     }
-    if (depth <= 0.0) {
+    float depthRate = fwidth(depth * 25.0);
+    if (outsideClip || depth <= 0.0) {
         discard;
     }
     vec3 toEye = viewPos - FragPos;
     float distanceToEye = length(toEye);
-    vec3 v = flatView ? vec3(0.0, 1.0, 0.0) : toEye / distanceToEye;
-    vec2 p = WaterXZ / unitsPerMetre;
-    vec2 footprint2 = fwidth(p);
-    float footprint = max(footprint2.x, footprint2.y);
+    vec3 v = (flatView || distanceToEye <= 1e-6) ? vec3(0.0, 1.0, 0.0) : toEye / distanceToEye;
     vec2 slope;
     if (dot(Flow, Flow) > 0.0) {
         //Rivers: smaller waves, carried downstream
@@ -328,9 +330,11 @@ void main()
     vec3 foamColor = vec3(0.92) * (lightOn ? ambient + sunlight * sunHeight : vec3(1.0));
 
     //Waterfalls and cascades: steep water is opaque white streaks falling down the slope, lit by the slope of the surface itself
-    //(its normal from the derivatives, outside the branch: they need uniform control flow)
-    vec3 faceNormal = normalize(cross(dFdx(FragPos), dFdy(FragPos)));
-    faceNormal *= sign(faceNormal.y + 1e-6);
+    float faceLen2 = dot(rawFaceNormal, rawFaceNormal);
+    vec3 faceNormal = faceLen2 > 1e-12 ? rawFaceNormal * inversesqrt(faceLen2) : vec3(0.0, 1.0, 0.0);
+    if (faceNormal.y < 0.0) {
+        faceNormal = -faceNormal;
+    }
     if (Steep > 0.0) {
         float streaks = fallStreaks(p, Flow, footprint);
         vec3 white = mix(vec3(0.62, 0.72, 0.76), vec3(0.97), smoothstep(0.25, 0.75, streaks));
@@ -348,7 +352,7 @@ void main()
     float shore = 1.0 - smoothstep(0.0, 0.3, depth);
     float bands = 0.5 + 0.5 * sin(depth * 25.0 - time * 1.6 + sin(p.x * 0.7) + sin(p.y * 0.9));
     //Bands thinner than a pixel (far away, 2D map) become their average instead of noise
-    float bandFade = 1.0 - smoothstep(0.5, 1.5, fwidth(depth * 25.0));
+    float bandFade = 1.0 - smoothstep(0.5, 1.5, depthRate);
     bands = mix(0.5, bands, bandFade);
     float foam = shore * smoothstep(0.6, 0.9, bands + shore * 0.35) * 0.85;
     color = mix(color, foamColor, foam);

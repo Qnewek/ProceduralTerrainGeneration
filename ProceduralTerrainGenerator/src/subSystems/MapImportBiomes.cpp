@@ -111,6 +111,10 @@ bool MapImportSys::RunBiomePass(glm::ivec4 region)
 	//New biome ids: the plants follow them (after a stroke, which runs this for every dab)
 	biomeIdsVersion = mapVersion;
 	PlantsChanged();
+	if (biomeStatusIsError) {
+		biomeStatus.clear();
+		biomeStatusIsError = false;
+	}
 	return true;
 }
 
@@ -301,6 +305,10 @@ void MapImportSys::UpdateBiomes()
 			climateTexture->Upload(maps.packed.data(), GL_RG, GL_HALF_FLOAT);
 			climateMs = result->ms;
 			biomesStale = true;
+			if (biomeStatusIsError) {
+				biomeStatus.clear();
+				biomeStatusIsError = false;
+			}
 		}
 	}
 	//A stroke changes the map only on the GPU; its end is a map change like any other
@@ -310,13 +318,16 @@ void MapImportSys::UpdateBiomes()
 	if (climateStale && !climateJob.IsRunning()) {
 		climateStale = false;
 		try {
-			climateJob.Start([metres = WorkingMetres(), pixel = pixelMetres, sea = seaLevelMetres, settings = biomeSettings, version = mapVersion]() {
+			climateJob.Start([metres = WorkingMetres(), pixel = pixelMetres, sea = seaLevelMetres, settings = biomeSettings, version = mapVersion](const auto& cancel) {
 				ClimateResult result;
 				result.version = version;
 				const auto start = std::chrono::steady_clock::now();
 				//An exception would come back in future.get() on the main thread and end the app; a map of 8192² needs about 1.3 GB here
 				try {
-					result.maps = mapbiomes::ComputeClimate(metres, pixel, sea, settings);
+					result.maps = mapbiomes::ComputeClimate(metres, pixel, sea, settings, cancel.get());
+					if (IsCancelled(cancel.get())) {
+						result.error = "Cancelled";
+					}
 				}
 				catch (const std::exception& e) {
 					result.maps = mapbiomes::ClimateMaps();
@@ -743,14 +754,14 @@ void MapImportSys::UpdateLandCover()
 		paths.emplace_back(std::u8string(file.begin(), file.end()));
 	}
 	landCoverJob.Start([paths = std::move(paths), width = map.GetWidth(), height = map.GetHeight(), reference = georeference,
-		mapId = landCoverMapId, filesVersion = landCoverFilesVersion]() {
+		mapId = landCoverMapId, filesVersion = landCoverFilesVersion](const auto& cancel) {
 		LandCoverResult result;
 		result.mapId = mapId;
 		result.filesVersion = filesVersion;
 		const auto start = std::chrono::steady_clock::now();
 		//An exception would come back in future.get() on the main thread and end the app
 		try {
-			result.map = landcover::Compute(paths, width, height, reference);
+			result.map = landcover::Compute(paths, width, height, reference, 0, cancel.get());
 		}
 		catch (const std::exception& e) {
 			result.map = landcover::ClassMap();

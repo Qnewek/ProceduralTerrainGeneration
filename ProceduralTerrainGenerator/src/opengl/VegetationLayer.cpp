@@ -67,13 +67,30 @@ VegetationLayer::VegetationLayer() = default;
 
 VegetationLayer::~VegetationLayer()
 {
-	const GLuint buffers[] = { placedBuffer, rangesBuffer.id, classifiedBuffer.id, drawnBuffer.id, countsBuffer, offsetsBuffer, statsBuffer,
+	DestroyStatsRing();
+	const GLuint buffers[] = { placedBuffer, rangesBuffer.id, classifiedBuffer.id, drawnBuffer.id, countsBuffer, offsetsBuffer,
 		variantsBuffer, modelsBuffer, meshCommandBuffer, meshGroupBuffer, impostorCommandBuffer, impostorGroupBuffer };
 	for (GLuint b : buffers) {
 		if (b) {
 			glDeleteBuffers(1, &b);
 		}
 	}
+}
+
+void VegetationLayer::DestroyStatsRing()
+{
+	for (StatsSlot& slot : statsRing) {
+		if (slot.fence) {
+			glDeleteSync(slot.fence);
+			slot.fence = nullptr;
+		}
+		if (slot.buffer) {
+			glDeleteBuffers(1, &slot.buffer);
+			slot.buffer = 0;
+		}
+		slot.groups = 0;
+	}
+	statsWrite = 0;
 }
 
 bool VegetationLayer::ReloadShader()
@@ -127,6 +144,29 @@ void VegetationLayer::Update(const ChunkWorld& chunks, const VegetationModels* m
 		it = placing.erase(it);
 	}
 
+	//Start placement jobs for finished async PBO readbacks
+	for (auto it = pendingReads.begin(); it != pendingReads.end();) {
+		PendingRead& r = **it;
+		if (!r.heightRead.Pending() || !r.surfaceRead.Pending() || !r.idsRead.Pending()) {
+			r.heightRead.Cancel();
+			r.surfaceRead.Cancel();
+			r.idsRead.Cancel();
+			freeReads.push_back(std::move(*it));
+			it = pendingReads.erase(it);
+			continue;
+		}
+		if (!r.heightRead.Ready() || !r.surfaceRead.Ready() || !r.idsRead.Ready()) {
+			++it;
+			continue;
+		}
+		if (static_cast<int>(placing.size()) >= maxPlacingJobs) {
+			break;
+		}
+		LaunchPlacementJob(r);
+		freeReads.push_back(std::move(*it));
+		it = pendingReads.erase(it);
+	}
+
 	int readbacks = 0;
 	unplaced = 0;
 	for (const ChunkWorld::GroundChunk& g : ground) {
@@ -136,8 +176,9 @@ void VegetationLayer::Update(const ChunkWorld& chunks, const VegetationModels* m
 		}
 		unplaced++;
 		//One placement per chunk at a time; a newer one starts once it is installed
-		const bool running = std::any_of(placing.begin(), placing.end(), [&](const Placing& p) { return p.key == g.key; });
-		if (running || readbacks >= maxPlacementsPerFrame || static_cast<int>(placing.size()) >= maxPlacingJobs) {
+		const bool running = std::any_of(placing.begin(), placing.end(), [&](const Placing& p) { return p.key == g.key; })
+			|| std::any_of(pendingReads.begin(), pendingReads.end(), [&](const std::unique_ptr<PendingRead>& r) { return r->key == g.key; });
+		if (running || readbacks >= maxPlacementsPerFrame || static_cast<int>(placing.size() + pendingReads.size()) >= maxPlacingJobs) {
 			continue;
 		}
 		StartPlacement(chunks, g, world);
@@ -148,6 +189,13 @@ void VegetationLayer::Update(const ChunkWorld& chunks, const VegetationModels* m
 
 void VegetationLayer::ForgetChunks()
 {
+	for (std::unique_ptr<PendingRead>& r : pendingReads) {
+		r->heightRead.Cancel();
+		r->surfaceRead.Cancel();
+		r->idsRead.Cancel();
+		freeReads.push_back(std::move(r));
+	}
+	pendingReads.clear();
 	for (auto& [key, chunk] : placed) {
 		Release(chunk);
 	}
@@ -159,11 +207,7 @@ void VegetationLayer::ForgetChunks()
 
 void VegetationLayer::EnsureTables(const VegetationModels& models)
 {
-	int ready = 0;
-	for (const VegetationModels::Model& m : models.GetModels()) {
-		ready += m.state == VegetationModels::State::READY ? 1 : 0;
-	}
-	if (ready != tablesReadyModels) {
+	if (models.TablesVersion() != tablesVersion) {
 		BuildTables(models);
 	}
 }
@@ -253,16 +297,16 @@ void VegetationLayer::Install(const Placing& p, PlacementResult& result)
 
 void VegetationLayer::StartPlacement(const ChunkWorld& chunks, const ChunkWorld::GroundChunk& g, const World& world)
 {
-	Placing p;
-	p.key = g.key;
-	p.generation = g.generation;
-	p.settingsVersion = settingsVersion;
-	p.level = g.level;
-	p.coord = g.coord;
-	p.job = std::make_unique<GenerationJob<PlacementResult>>();
 	const int blocksPerSide = 1 << g.level;
 	//Without biomes there are no plants: the chunk stays empty
 	if (!g.ids || !g.height || !g.surface || placedPlants.empty()) {
+		Placing p;
+		p.key = g.key;
+		p.generation = g.generation;
+		p.settingsVersion = settingsVersion;
+		p.level = g.level;
+		p.coord = g.coord;
+		p.job = std::make_unique<GenerationJob<PlacementResult>>();
 		p.job->Start([blocksPerSide]() {
 			PlacementResult r;
 			r.blockStarts.assign(static_cast<size_t>(blocksPerSide) * blocksPerSide + 1, 0);
@@ -271,32 +315,81 @@ void VegetationLayer::StartPlacement(const ChunkWorld& chunks, const ChunkWorld:
 		placing.push_back(std::move(p));
 		return;
 	}
+
+	std::unique_ptr<PendingRead> read;
+	if (!freeReads.empty()) {
+		read = std::move(freeReads.back());
+		freeReads.pop_back();
+	}
+	else {
+		read = std::make_unique<PendingRead>();
+	}
+	read->key = g.key;
+	read->generation = g.generation;
+	read->settingsVersion = settingsVersion;
+	read->level = g.level;
+	read->coord = g.coord;
+	read->mapOrigin = chunks.GetMapOrigin();
+	read->waterHeight = world.waterHeight;
+	read->heightScale = world.heightScale;
+	read->density = density;
+	read->seed = world.seed;
+	read->plants = placedPlants;
+	read->infos = modelInfos;
+	read->rivers = placedRivers;
+	read->bounds = placedBounds;
+
+	const size_t texels = static_cast<size_t>(ChunkWorld::textureSize) * ChunkWorld::textureSize;
+	read->heightRead.StartTexture(*g.height, GL_RED, GL_FLOAT, texels * sizeof(float));
+	read->surfaceRead.StartTexture(*g.surface, GL_RGBA, GL_FLOAT, texels * sizeof(glm::vec4));
+	read->idsRead.StartTexture(*g.ids, GL_RED_INTEGER, GL_INT, texels * sizeof(int));
+	pendingReads.push_back(std::move(read));
+}
+
+void VegetationLayer::LaunchPlacementJob(PendingRead& read)
+{
 	const size_t texels = static_cast<size_t>(ChunkWorld::textureSize) * ChunkWorld::textureSize;
 	std::vector<float> height(texels);
 	std::vector<glm::vec4> surface(texels);
 	std::vector<int> ids(texels);
-	g.height->Read(GL_RED, GL_FLOAT, static_cast<int>(height.size() * sizeof(float)), height.data());
-	g.surface->Read(GL_RGBA, GL_FLOAT, static_cast<int>(surface.size() * sizeof(glm::vec4)), surface.data());
-	g.ids->Read(GL_RED_INTEGER, GL_INT, static_cast<int>(ids.size() * sizeof(int)), ids.data());
+	const bool ok = read.heightRead.Take(height.data(), height.size() * sizeof(float))
+		&& read.surfaceRead.Take(surface.data(), surface.size() * sizeof(glm::vec4))
+		&& read.idsRead.Take(ids.data(), ids.size() * sizeof(int));
+	if (!ok) {
+		read.heightRead.Cancel();
+		read.surfaceRead.Cancel();
+		read.idsRead.Cancel();
+		return;
+	}
 
-	const int step = 1 << g.level;
+	Placing p;
+	p.key = read.key;
+	p.generation = read.generation;
+	p.settingsVersion = read.settingsVersion;
+	p.level = read.level;
+	p.coord = read.coord;
+	p.job = std::make_unique<GenerationJob<PlacementResult>>();
+
+	const int step = 1 << read.level;
+	const int blocksPerSide = 1 << read.level;
 	vegetation::PlacementSettings settings;
-	settings.chunkTexel = g.coord * ChunkWorld::chunkSize * step;
+	settings.chunkTexel = read.coord * ChunkWorld::chunkSize * step;
 	settings.chunkTexels = ChunkWorld::chunkSize * step;
-	settings.mapOrigin = chunks.GetMapOrigin();
+	settings.mapOrigin = read.mapOrigin;
 	settings.worldUnitsPerTexel = TerrainView::worldUnitsPerTexel;
-	settings.heightScale = world.heightScale;
-	settings.waterHeight = world.waterHeight;
-	settings.density = density;
-	settings.seed = world.seed;
+	settings.heightScale = read.heightScale;
+	settings.waterHeight = read.waterHeight;
+	settings.density = read.density;
+	settings.seed = read.seed;
 	//Far away only trees: shrubs and rocks are never drawn that far
-	if (g.level > 0) {
+	if (read.level > 0) {
 		settings.layerMask = 1u << static_cast<int>(vegetation::Layer::TREES);
 	}
 
 	//The worker owns copies of everything it reads
-	p.job->Start([height = std::move(height), surface = std::move(surface), ids = std::move(ids), plants = placedPlants, infos = modelInfos,
-		settings, step, firstTexel = g.coord * ChunkWorld::chunkSize * step - step, blocksPerSide, rivers = placedRivers, bounds = placedBounds]() mutable {
+	p.job->Start([height = std::move(height), surface = std::move(surface), ids = std::move(ids), plants = std::move(read.plants),
+		infos = std::move(read.infos), settings, step, firstTexel = read.coord * ChunkWorld::chunkSize * step - step, blocksPerSide,
+		rivers = std::move(read.rivers), bounds = read.bounds]() mutable {
 		const auto start = std::chrono::steady_clock::now();
 		//The worker holds the network, so it outlives a newer one arriving meanwhile
 		settings.rivers = rivers.get();
@@ -488,33 +581,56 @@ void VegetationLayer::BuildTables(const VegetationModels& models)
 	Upload(impostorGroupBuffer, impostorGroups.data(), impostorGroups.size() * sizeof(GLuint), GL_STATIC_DRAW);
 	Upload(countsBuffer, nullptr, static_cast<size_t>(groups) * sizeof(GLuint), GL_DYNAMIC_COPY);
 	Upload(offsetsBuffer, nullptr, static_cast<size_t>(groups) * sizeof(GLuint), GL_DYNAMIC_COPY);
-	if (statsBuffer) {
-		glDeleteBuffers(1, &statsBuffer);
-		statsBuffer = 0;
+	DestroyStatsRing();
+	const GLsizeiptr statsBytes = static_cast<GLsizeiptr>(std::max<size_t>(static_cast<size_t>(groups) * sizeof(GLuint), 16));
+	for (StatsSlot& slot : statsRing) {
+		glCreateBuffers(1, &slot.buffer);
+		glNamedBufferStorage(slot.buffer, statsBytes, nullptr, GL_DYNAMIC_STORAGE_BIT | GL_MAP_READ_BIT);
 	}
-	glCreateBuffers(1, &statsBuffer);
-	glNamedBufferStorage(statsBuffer, static_cast<GLsizeiptr>(std::max<size_t>(static_cast<size_t>(groups) * sizeof(GLuint), 16)),
-		nullptr, GL_DYNAMIC_STORAGE_BIT | GL_MAP_READ_BIT);
-	statsPending = false;
 	tablesReadyModels = ready;
+	tablesVersion = models.TablesVersion();
+}
+
+void VegetationLayer::PollStatsRing()
+{
+	for (int i = 0; i < statsSlots; i++) {
+		StatsSlot& slot = statsRing[(statsWrite + i) % statsSlots];
+		if (!slot.fence) {
+			continue;
+		}
+		const GLenum state = glClientWaitSync(slot.fence, 0, 0);
+		if (state == GL_WAIT_FAILED) {
+			glDeleteSync(slot.fence);
+			slot.fence = nullptr;
+			continue;
+		}
+		if (state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) {
+			continue;
+		}
+		if (slot.groups > 0 && slot.groups == groupCount) {
+			const auto* counts = static_cast<const GLuint*>(glMapNamedBufferRange(slot.buffer, 0,
+				static_cast<GLsizeiptr>(static_cast<size_t>(slot.groups) * sizeof(GLuint)), GL_MAP_READ_BIT));
+			if (counts) {
+				drawnInstances = 0;
+				drawnTriangles = 0;
+				std::fill(std::begin(drawnPerLod), std::end(drawnPerLod), 0);
+				for (int g = 0; g < slot.groups; g++) {
+					drawnInstances += static_cast<int>(counts[g]);
+					drawnPerLod[groupLod[g]] += static_cast<int>(counts[g]);
+					drawnTriangles += groupTriangles[g] * counts[g];
+				}
+				glUnmapNamedBuffer(slot.buffer);
+			}
+		}
+		glDeleteSync(slot.fence);
+		slot.fence = nullptr;
+	}
 }
 
 void VegetationLayer::Draw(Camera& camera, const LightSource& light, const TerrainRenderSettings& settings, VegetationModels* models)
 {
-	//Counts of the last frame, copied after its culling: reading them now hardly waits
-	if (statsPending) {
-		std::vector<GLuint> counts(static_cast<size_t>(groupCount));
-		glGetNamedBufferSubData(statsBuffer, 0, static_cast<GLsizeiptr>(counts.size() * sizeof(GLuint)), counts.data());
-		drawnInstances = 0;
-		drawnTriangles = 0;
-		std::fill(std::begin(drawnPerLod), std::end(drawnPerLod), 0);
-		for (int g = 0; g < groupCount; g++) {
-			drawnInstances += static_cast<int>(counts[g]);
-			drawnPerLod[groupLod[g]] += static_cast<int>(counts[g]);
-			drawnTriangles += groupTriangles[g] * counts[g];
-		}
-		statsPending = false;
-	}
+	//Non-blocking read of fenced stats buffers finished since previous frames
+	PollStatsRing();
 	if (models) {
 		EnsureTables(*models);
 	}
@@ -639,8 +755,13 @@ bool VegetationLayer::Cull(const glm::vec3& eye, const glm::mat4& viewProjection
 	glDispatchCompute(rangeCount, 1, 1);
 	glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 	if (stats) {
-		glCopyNamedBufferSubData(countsBuffer, statsBuffer, 0, 0, static_cast<GLsizeiptr>(groupCount) * sizeof(GLuint));
-		statsPending = true;
+		StatsSlot& slot = statsRing[statsWrite];
+		if (!slot.fence && slot.buffer && groupCount > 0) {
+			glCopyNamedBufferSubData(countsBuffer, slot.buffer, 0, 0, static_cast<GLsizeiptr>(groupCount) * sizeof(GLuint));
+			slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+			slot.groups = groupCount;
+			statsWrite = (statsWrite + 1) % statsSlots;
+		}
 	}
 	return true;
 }

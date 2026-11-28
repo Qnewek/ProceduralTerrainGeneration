@@ -92,7 +92,7 @@ bool isOnMap(vec2 p)
 vec2 gradientAt(vec2 p)
 {
 	int x = int(p.x), y = int(p.y);
-	float v = p.x - float(x), u = p.y - float(y);
+	float u = p.x - float(x), v = p.y - float(y);
 	if (x >= mapSize.x - 1 || y >= mapSize.y - 1) {
 		return vec2(1.0);
 	}
@@ -139,8 +139,8 @@ float erodeRadius(vec2 oldPos, vec2 newPos, float amount)
 	float newHeight = heightAt(int(newPos.x), int(newPos.y));
 
 	float weightSum = 0.0;
-	for (int y = cy - erosionRadius; y < cy + erosionRadius; y++) {
-		for (int x = cx - erosionRadius; x < cx + erosionRadius; x++) {
+	for (int y = cy - erosionRadius; y <= cy + erosionRadius; y++) {
+		for (int x = cx - erosionRadius; x <= cx + erosionRadius; x++) {
 			if (x >= 0 && y >= 0 && x < mapSize.x && y < mapSize.y) {
 				float distance = length(vec2(float(x), float(y)) - oldPos);
 				if (distance < radius && heightAt(x, y) > newHeight) {
@@ -154,8 +154,8 @@ float erodeRadius(vec2 oldPos, vec2 newPos, float amount)
 	}
 
 	float total = 0.0;
-	for (int y = cy - erosionRadius; y < cy + erosionRadius; y++) {
-		for (int x = cx - erosionRadius; x < cx + erosionRadius; x++) {
+	for (int y = cy - erosionRadius; y <= cy + erosionRadius; y++) {
+		for (int x = cx - erosionRadius; x <= cx + erosionRadius; x++) {
 			if (x >= 0 && y >= 0 && x < mapSize.x && y < mapSize.y) {
 				float distance = length(vec2(float(x), float(y)) - oldPos);
 				float height = heightAt(x, y);
@@ -246,9 +246,9 @@ void main()
 		return;
 	}
 	if (stage == STAGE_SPAWN) {
-		// A random point of the map, as the CPU version: x in [0, width), y in [0, height)
+		// A random point on the map within [0, mapSize - 1) so initial droplets stay on valid bilinear cells
 		Droplet d;
-		d.position = vec2(random01(index, 0u) * float(mapSize.x), random01(index, 1u) * float(mapSize.y));
+		d.position = vec2(random01(index, 0u) * float(max(mapSize.x - 1, 1)), random01(index, 1u) * float(max(mapSize.y - 1, 1)));
 		d.direction = vec2(0.0);
 		d.velocity = initialVelocity;
 		d.water = initialWater;

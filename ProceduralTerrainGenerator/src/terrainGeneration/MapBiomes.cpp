@@ -12,6 +12,7 @@
 
 #include "glm/gtc/packing.hpp"
 
+#include "GenerationJob.h"
 #include "Preset.h"
 
 namespace mapbiomes {
@@ -117,15 +118,24 @@ namespace mapbiomes {
 		}
 
 		//Squared Euclidean distance to the nearest texel with value 0, in metres squared; infinite where there is none
-		void SquaredDistance(HeightField& squared, glm::dvec2 pixelMetres)
+		void SquaredDistance(HeightField& squared, glm::dvec2 pixelMetres, const std::atomic<bool>* cancel)
 		{
 			const int width = squared.GetWidth(), height = squared.GetHeight();
 			ForEachLine(height, [&](int y) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
 				std::vector<int> v(width);
 				std::vector<double> z(static_cast<size_t>(width) + 1), f(width);
 				SquaredDistanceLine(squared.Data() + static_cast<size_t>(y) * width, width, 1, pixelMetres.x, v, z, f);
 			});
+			if (IsCancelled(cancel)) {
+				return;
+			}
 			ForEachColumnBlock(squared, squared, [&](float* block, int count) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
 				std::vector<int> v(height);
 				std::vector<double> z(static_cast<size_t>(height) + 1), f(height);
 				for (int c = 0; c < count; c++) {
@@ -193,17 +203,23 @@ namespace mapbiomes {
 		return std::clamp((*seaLevelMetres - settings.baseMetres) / settings.heightUnitMetres, 0.0f, 1.0f);
 	}
 
-	HeightField CoastDistance(const HeightField& metres, glm::dvec2 pixelMetres, float seaLevelMetres)
+	HeightField CoastDistance(const HeightField& metres, glm::dvec2 pixelMetres, float seaLevelMetres, const std::atomic<bool>* cancel)
 	{
 		const int width = metres.GetWidth(), height = metres.GetHeight();
 		HeightField result(width, height);
 		HeightField squared(width, height);
 		for (const bool land : { true, false }) {
+			if (IsCancelled(cancel)) {
+				return {};
+			}
 			//Distance of the texels on this side to the nearest texel on the other one
 			for (size_t i = 0; i < metres.Size(); i++) {
 				squared[i] = (metres[i] > seaLevelMetres) != land ? 0.0f : infinite;
 			}
-			SquaredDistance(squared, pixelMetres);
+			SquaredDistance(squared, pixelMetres, cancel);
+			if (IsCancelled(cancel)) {
+				return {};
+			}
 			for (size_t i = 0; i < metres.Size(); i++) {
 				if ((metres[i] > seaLevelMetres) == land) {
 					const float d = squared[i] >= infinite ? FLT_MAX : std::sqrt(squared[i]);
@@ -214,7 +230,7 @@ namespace mapbiomes {
 		return result;
 	}
 
-	HeightField LocalRelief(const HeightField& metres, glm::dvec2 pixelMetres, float radiusMetres)
+	HeightField LocalRelief(const HeightField& metres, glm::dvec2 pixelMetres, float radiusMetres, const std::atomic<bool>* cancel)
 	{
 		const int width = metres.GetWidth(), height = metres.GetHeight();
 		const int rx = std::max(1, static_cast<int>(std::lround(radiusMetres / pixelMetres.x)));
@@ -222,14 +238,26 @@ namespace mapbiomes {
 		HeightField highest(width, height), lowest(width, height);
 		//Rows, then columns of the row results
 		ForEachLine(height, [&](int y) {
+			if (IsCancelled(cancel)) {
+				return;
+			}
 			std::vector<int> queue(static_cast<size_t>(width));
 			const size_t row = static_cast<size_t>(y) * width;
 			SlidingExtreme(metres.Data() + row, highest.Data() + row, width, 1, rx, true, queue);
 			SlidingExtreme(metres.Data() + row, lowest.Data() + row, width, 1, rx, false, queue);
 		});
+		if (IsCancelled(cancel)) {
+			return {};
+		}
 		for (const bool largest : { true, false }) {
+			if (IsCancelled(cancel)) {
+				return {};
+			}
 			HeightField& rows = largest ? highest : lowest;
 			ForEachColumnBlock(rows, rows, [&](float* block, int count) {
+				if (IsCancelled(cancel)) {
+					return;
+				}
 				std::vector<int> queue(static_cast<size_t>(height));
 				std::vector<float> line(static_cast<size_t>(height));
 				for (int c = 0; c < count; c++) {
@@ -239,6 +267,9 @@ namespace mapbiomes {
 				}
 			});
 		}
+		if (IsCancelled(cancel)) {
+			return {};
+		}
 		//In place: a map of 8192² is 256 MB per field
 		for (size_t i = 0; i < highest.Size(); i++) {
 			highest[i] -= lowest[i];
@@ -246,18 +277,28 @@ namespace mapbiomes {
 		return highest;
 	}
 
-	ClimateMaps ComputeClimate(const HeightField& metres, glm::dvec2 pixelMetres, std::optional<float> seaLevelMetres, const Settings& settings)
+	ClimateMaps ComputeClimate(const HeightField& metres, glm::dvec2 pixelMetres, std::optional<float> seaLevelMetres, const Settings& settings,
+		const std::atomic<bool>* cancel)
 	{
+		if (IsCancelled(cancel)) {
+			return {};
+		}
+		//Relief first: its scratch fields are gone before the coast distance allocates its own
+		const HeightField relief = LocalRelief(metres, pixelMetres, settings.reliefRadiusMetres, cancel);
+		if (IsCancelled(cancel)) {
+			return {};
+		}
+		HeightField coast;
+		if (seaLevelMetres) {
+			coast = CoastDistance(metres, pixelMetres, *seaLevelMetres, cancel);
+			if (IsCancelled(cancel)) {
+				return {};
+			}
+		}
 		ClimateMaps maps;
 		maps.width = metres.GetWidth();
 		maps.height = metres.GetHeight();
 		maps.packed.resize(metres.Size());
-		//Relief first: its scratch fields are gone before the coast distance allocates its own
-		const HeightField relief = LocalRelief(metres, pixelMetres, settings.reliefRadiusMetres);
-		HeightField coast;
-		if (seaLevelMetres) {
-			coast = CoastDistance(metres, pixelMetres, *seaLevelMetres);
-		}
 		for (size_t i = 0; i < metres.Size(); i++) {
 			const float c = seaLevelMetres ? std::clamp(coast[i] / settings.coastMetres, -1.0f, 1.0f) : 1.0f;
 			const float m = std::clamp(2.0f * relief[i] / settings.reliefMetres - 1.0f, -1.0f, 1.0f);
