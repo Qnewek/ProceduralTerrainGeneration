@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -13,6 +14,7 @@
 #include "stb_image.h"
 
 #include "FileIO.h"
+#include "VegetationMesh.h"
 
 namespace assetimport
 {
@@ -185,9 +187,9 @@ namespace assetimport
 			return WriteFileAtomic(file, text.data(), text.size(), error);
 		}
 
-		bool Lists(const nlohmann::json& list, const std::string& name)
+		nlohmann::json::iterator FindByName(nlohmann::json& list, const std::string& name)
 		{
-			return std::any_of(list.begin(), list.end(), [&](const nlohmann::json& item) { return item.value("name", std::string()) == name; });
+			return std::find_if(list.begin(), list.end(), [&](const nlohmann::json& item) { return item.value("name", std::string()) == name; });
 		}
 
 		nlohmann::json Color(glm::vec3 c)
@@ -266,10 +268,18 @@ namespace assetimport
 		relative.clear();
 		//Parsed from memory: cgltf opens files with fopen, which on Windows cannot open every path
 		std::ifstream in(gltf, std::ios::binary);
-		const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+		std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
 		cgltf_options options{};
 		cgltf_data* data = nullptr;
-		if (!in.is_open() || cgltf_parse(&options, bytes.data(), bytes.size(), &data) != cgltf_result_success) {
+		if (!in.is_open()) {
+			error = "cannot read " + Utf8(gltf);
+			return false;
+		}
+		cgltf_result parsed = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
+		if (parsed == cgltf_result_invalid_gltf && vegetation::RepairSceneRoots(bytes)) {
+			parsed = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
+		}
+		if (parsed != cgltf_result_success) {
 			error = "cannot read " + Utf8(gltf);
 			return false;
 		}
@@ -313,8 +323,13 @@ namespace assetimport
 			error = Utf8(target) + " already exists";
 			return false;
 		}
+		const std::string ext = Extension(source);
+		if (ext != ".gltf" && ext != ".glb") {
+			error = "expected a .gltf or .glb file";
+			return false;
+		}
 		std::vector<std::filesystem::path> files;
-		const bool gltf = Extension(source) == ".gltf";
+		const bool gltf = ext == ".gltf";
 		if (gltf && !ReferencedFiles(source, files, error)) {
 			return false;
 		}
@@ -486,12 +501,13 @@ namespace assetimport
 		return setId == materialsets::defaultId ? texturesDir / "terrain_materials.user.json" : texturesDir / "sets" / setId / "set.json";
 	}
 
-	bool AppendModel(const std::filesystem::path& listFile, const modelsets::Entry& entry, std::string& error)
+	bool AppendModel(const std::filesystem::path& listFile, const modelsets::Entry& entry, std::string& error, bool replace)
 	{
 		try {
 			nlohmann::json json = ReadOrMake(listFile, "models");
 			nlohmann::json& list = json["models"];
-			if (Lists(list, entry.name)) {
+			const auto existing = FindByName(list, entry.name);
+			if (existing != list.end() && !replace) {
 				error = "the set already has a model \"" + entry.name + "\"";
 				return false;
 			}
@@ -499,7 +515,12 @@ namespace assetimport
 			if (!entry.lods.empty()) {
 				item["lods"] = entry.lods;
 			}
-			list.push_back(std::move(item));
+			if (existing != list.end()) {
+				*existing = std::move(item);
+			}
+			else {
+				list.push_back(std::move(item));
+			}
 			return WriteJson(listFile, json, error);
 		}
 		catch (const std::exception& e) {
@@ -508,16 +529,18 @@ namespace assetimport
 		}
 	}
 
-	bool AppendMaterial(const std::filesystem::path& listFile, const TerrainMaterial& material, const std::string& cliffName, std::string& error)
+	bool AppendMaterial(const std::filesystem::path& listFile, const TerrainMaterial& material, const std::string& cliffName, std::string& error,
+		bool replace)
 	{
 		try {
 			nlohmann::json json = ReadOrMake(listFile, "materials");
 			nlohmann::json& list = json["materials"];
-			if (Lists(list, material.name)) {
+			const auto existing = FindByName(list, material.name);
+			if (existing != list.end() && !replace) {
 				error = "the set already has a material \"" + material.name + "\"";
 				return false;
 			}
-			if (static_cast<int>(list.size()) >= materialsets::maxMaterials) {
+			if (existing == list.end() && static_cast<int>(list.size()) >= materialsets::maxMaterials) {
 				error = "the set is full (" + std::to_string(materialsets::maxMaterials) + " materials)";
 				return false;
 			}
@@ -526,7 +549,12 @@ namespace assetimport
 			if (!cliffName.empty()) {
 				item["cliffMaterial"] = cliffName;
 			}
-			list.push_back(std::move(item));
+			if (existing != list.end()) {
+				*existing = std::move(item);
+			}
+			else {
+				list.push_back(std::move(item));
+			}
 			return WriteJson(listFile, json, error);
 		}
 		catch (const std::exception& e) {
@@ -592,7 +620,7 @@ namespace assetimport
 			made = true;
 			nlohmann::json list = nlohmann::json::array();
 			for (const ModelRow* row : included) {
-				if (!(row->scale > 0.0f)) {
+				if (!(row->scale > 0.0f) || !std::isfinite(row->scale)) {
 					throw std::runtime_error(row->name + " needs a scale above 0");
 				}
 				const std::string asset = AssetName(Utf8(row->file.stem()), models);
@@ -628,12 +656,16 @@ namespace assetimport
 			if (static_cast<int>(included.size()) > materialsets::maxMaterials) {
 				throw std::runtime_error("a set holds at most " + std::to_string(materialsets::maxMaterials) + " materials");
 			}
+			if (resolution != 0 && (resolution < materialsets::minResolution || resolution > materialsets::maxResolution)) {
+				throw std::runtime_error("resolution must be 0 or from " + std::to_string(materialsets::minResolution) + " to "
+					+ std::to_string(materialsets::maxResolution));
+			}
 			const std::filesystem::path folder = setsDir / id;
 			std::filesystem::create_directories(folder);
 			made = true;
 			nlohmann::json list = nlohmann::json::array();
 			for (const MaterialRow* row : included) {
-				if (!(row->tileSize > 0.0f)) {
+				if (!(row->tileSize > 0.0f) || !std::isfinite(row->tileSize)) {
 					throw std::runtime_error(row->name + " needs a tile size above 0");
 				}
 				const std::string asset = AssetName(Utf8(row->folder.filename()), folder);

@@ -105,10 +105,21 @@ namespace vegetation
 				const std::string extension = mime == "image/jpeg" || mime == "image/jpg" ? ".jpg" : ".png";
 				name = std::string(extractedFolder) + "/" + folder.filename().string() + "_image" + std::to_string(&image - data.images) + extension;
 				const std::filesystem::path file = folder / name;
+				//One write at a time: on Windows two renames onto one file at once fail
+				static std::mutex imageWriting;
+				const std::lock_guard<std::mutex> lock(imageWriting);
 				std::error_code ec;
-				const bool present = std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) == size;
+				bool same = false;
+				if (std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) == size) {
+					std::ifstream existingFile(file, std::ios::binary);
+					std::vector<unsigned char> existing(size);
+					if (existingFile.read(reinterpret_cast<char*>(existing.data()), static_cast<std::streamsize>(size))
+						&& std::memcmp(existing.data(), bytes, size) == 0) {
+						same = true;
+					}
+				}
 				std::string error;
-				if (!present && !WriteFileAtomic(file, bytes, size, error)) {
+				if (!same && !WriteFileAtomic(file, bytes, size, error)) {
 					name.clear();
 				}
 			}
@@ -619,9 +630,12 @@ namespace vegetation
 	//root nodes, and cgltf refuses them; the scene gets the roots of those nodes instead (each root once, in order)
 	//@param bytes - a .gltf text or a .glb; replaced by the repaired file
 	//@return false if the file has no such scene or cannot be read
-	static bool RepairSceneRoots(std::vector<char>& bytes)
+	bool RepairSceneRoots(std::vector<char>& bytes)
 	{
 		const bool glb = bytes.size() >= 20 && std::memcmp(bytes.data(), "glTF", 4) == 0;
+		if (glb && std::memcmp(bytes.data() + 16, "JSON", 4) != 0) {
+			return false;
+		}
 		const size_t jsonStart = glb ? 20 : 0;
 		const size_t jsonLength = glb ? Read32(bytes, 12) : bytes.size();
 		if (jsonStart + jsonLength > bytes.size()) {
@@ -1326,7 +1340,7 @@ namespace vegetation
 		std::vector<std::filesystem::path> files;
 		std::error_code error;
 		for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
-			const std::string extension = entry.path().extension().string();
+			const std::string extension = Lower(entry.path().extension().string());
 			if (entry.is_regular_file() && (extension == ".gltf" || extension == ".glb" || extension == ".bin")) {
 				files.push_back(entry.path());
 			}

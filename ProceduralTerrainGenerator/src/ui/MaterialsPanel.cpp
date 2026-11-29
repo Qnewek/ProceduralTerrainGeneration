@@ -14,11 +14,12 @@ namespace
 	void TextureSetCombo(TerrainMaterials& m)
 	{
 		static std::string error;
-		if (ImGui::BeginCombo("Texture set", m.ActiveSet().c_str())) {
+		const std::string& shown = m.PendingSet().empty() ? m.ActiveSet() : m.PendingSet();
+		if (ImGui::BeginCombo("Texture set", shown.c_str())) {
 			//Read while open: a set copied into res/textures/sets/ shows up without a restart
 			for (const std::string& id : m.SetIds()) {
-				const bool active = id == m.ActiveSet();
-				if (ImGui::Selectable(id.c_str(), active) && !active) {
+				const bool selected = id == shown;
+				if (ImGui::Selectable(id.c_str(), selected) && !selected) {
 					error.clear();
 					if (m.SwitchSet(id, error)) {
 						modelsets::Settings settings = modelsets::ReadSettings(modelsets::settingsFile);
@@ -28,7 +29,7 @@ namespace
 						}
 					}
 				}
-				if (active) {
+				if (selected) {
 					ImGui::SetItemDefaultFocus();
 				}
 			}

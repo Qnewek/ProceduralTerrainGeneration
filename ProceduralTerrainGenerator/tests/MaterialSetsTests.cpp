@@ -70,6 +70,14 @@ TEST_CASE("Material ReadSet: default list, user file appended, fallback by name"
 	CHECK(set.materials[0].cliffMaterial == 1);
 	CHECK(set.materials[0].grass == 1.0f);
 	CHECK(set.materials[0].grassColor == set.materials[0].fallbackColor);
+
+	//Duplicate inside the user file or bad JSON reports the user file
+	WriteText(dir / "terrain_materials.user.json", R"({ "materials": [
+		{ "name": "Moss", "asset": "a" },
+		{ "name": "Moss", "asset": "b" }
+	] })");
+	CHECK_FALSE(materialsets::ReadSet(dir, materialsets::defaultId, set, error));
+	CHECK(error.find("terrain_materials.user.json") != std::string::npos);
 }
 
 TEST_CASE("Material ReadSet: set folder, resolution, unknown fallback = 0, bad files are errors")
@@ -127,6 +135,7 @@ TEST_CASE("Material ListSets: default first, then folders with set.json sorted")
 	const std::filesystem::path dir = TestDir("list");
 	WriteText(dir / "sets" / "b" / "set.json", "{}");
 	WriteText(dir / "sets" / "a" / "set.json", "{}");
+	WriteText(dir / "sets" / "default" / "set.json", "{}");
 	std::filesystem::create_directories(dir / "sets" / "c");
 	CHECK(materialsets::ListSets(dir) == std::vector<std::string>{ "default", "a", "b" });
 	CHECK(materialsets::ListSets(TestDir("empty")) == std::vector<std::string>{ "default" });

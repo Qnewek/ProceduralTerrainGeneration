@@ -704,7 +704,47 @@ TEST_CASE("LoadGltf extracts a bufferView image of a .glb")
 	const auto written = std::filesystem::last_write_time(image);
 	REQUIRE(LoadGltf(folder / "bush.glb", materials, variants, error));
 	CHECK(std::filesystem::last_write_time(image) == written);
+
+	//A different image of the exact same byte size overwrites the extracted file
+	std::vector<unsigned char> pngB;
+	REQUIRE(lodepng::encode(pngB, std::vector<unsigned char>{ 200, 10, 30, 255 }, 1, 1) == 0);
+	REQUIRE(pngB.size() == TinyPng().size());
+	const std::vector<unsigned char> glbB = TexturedGlb(pngB);
+	WriteBytes(folder / "bush.glb", glbB.data(), glbB.size());
+	REQUIRE_MESSAGE(LoadGltf(folder / "bush.glb", materials, variants, error), error);
+	std::vector<unsigned char> extractedPixels;
+	unsigned w = 0, h = 0;
+	REQUIRE(lodepng::decode(extractedPixels, w, h, image.string()) == 0);
+	REQUIRE(extractedPixels.size() >= 3);
+	CHECK(extractedPixels[0] == 200);
+	CHECK(extractedPixels[1] == 10);
+
+	//Concurrent extraction onto the same folder does not fail on Windows
+	std::filesystem::remove_all(folder / "ptg_textures");
+	for (int round = 0; round < 20; round++) {
+		std::vector<Material> m1, m2;
+		std::vector<SourceModel> v1, v2;
+		std::string e1, e2;
+		bool ok1 = false, ok2 = false;
+		std::thread other([&] { ok2 = LoadGltf(folder / "bush.glb", m2, v2, e2); });
+		ok1 = LoadGltf(folder / "bush.glb", m1, v1, e1);
+		other.join();
+		REQUIRE_MESSAGE(ok1, e1);
+		REQUIRE_MESSAGE(ok2, e2);
+	}
 	std::filesystem::remove_all(folder.parent_path());
+}
+
+TEST_CASE("RepairSceneRoots refuses a GLB whose first chunk is not JSON")
+{
+	const std::vector<unsigned char> glb = TexturedGlb(TinyPng(), R"([ { "name": "tmp", "children": [ 1 ] }, { "mesh": 0 } ])",
+		R"([ { "nodes": [ 1 ] } ])");
+	std::vector<char> bytes(glb.begin(), glb.end());
+	bytes[16] = 'B';
+	bytes[17] = 'I';
+	bytes[18] = 'N';
+	bytes[19] = '\0';
+	CHECK_FALSE(RepairSceneRoots(bytes));
 }
 
 TEST_CASE("LoadGltf takes a scene listing a child node (Kenney / UniGLTF files) as the child's root")

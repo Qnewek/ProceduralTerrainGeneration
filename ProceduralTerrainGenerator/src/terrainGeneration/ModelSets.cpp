@@ -1,6 +1,7 @@
 #include "ModelSets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -46,7 +47,7 @@ namespace modelsets
 				if (entry.lods.empty() || entry.lods.size() > maxLevels) {
 					throw std::runtime_error(entry.name + " needs 1 to 8 levels of detail");
 				}
-				if (!(entry.scale > 0.0f)) {
+				if (!(entry.scale > 0.0f) || !std::isfinite(entry.scale)) {
 					throw std::runtime_error(entry.name + " needs a scale above 0");
 				}
 				entries.push_back(std::move(entry));
@@ -69,6 +70,7 @@ namespace modelsets
 	{
 		const bool isDefault = id == defaultId;
 		const std::filesystem::path file = isDefault ? vegetationDir / "vegetation_models.json" : vegetationDir / "sets" / id / "set.json";
+		std::filesystem::path currentFile = file;
 		try {
 			const nlohmann::json json = ReadJson(file);
 			const nlohmann::json lodTriangles = json.value("lodTriangles", nlohmann::json::object());
@@ -85,6 +87,7 @@ namespace modelsets
 			}
 			const std::filesystem::path userFile = vegetationDir / "vegetation_models.user.json";
 			if (isDefault && std::filesystem::exists(userFile)) {
+				currentFile = userFile;
 				const nlohmann::json user = ReadJson(userFile);
 				std::vector<Entry> added = ReadEntries(user, user.value("lodTriangles", lodTriangles));
 				CheckUnique(added);
@@ -102,7 +105,7 @@ namespace modelsets
 			return true;
 		}
 		catch (const std::exception& e) {
-			error = file.string() + ": " + e.what();
+			error = currentFile.string() + ": " + e.what();
 			return false;
 		}
 	}

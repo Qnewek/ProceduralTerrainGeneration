@@ -53,7 +53,7 @@ namespace materialsets
 				if (m.name.empty() || m.asset.empty()) {
 					throw std::runtime_error("a material needs a name and an asset");
 				}
-				if (!(m.tileSize > 0.0f)) {
+				if (!(m.tileSize > 0.0f) || !std::isfinite(m.tileSize)) {
 					throw std::runtime_error("material " + m.name + " needs a tileSize above 0");
 				}
 				entries.push_back(std::move(e));
@@ -105,12 +105,25 @@ namespace materialsets
 	{
 		const bool isDefault = id == defaultId;
 		const std::filesystem::path file = isDefault ? texturesDir / "terrain_materials.json" : texturesDir / "sets" / id / "set.json";
+		std::filesystem::path currentFile = file;
 		try {
+			auto checkUnique = [](const std::vector<Listed>& entries) {
+				std::set<std::string> names;
+				for (const Listed& e : entries) {
+					if (!names.insert(e.material.name).second) {
+						throw std::runtime_error("material \"" + e.material.name + "\" is listed twice");
+					}
+				}
+			};
 			const nlohmann::json json = ReadJson(file);
 			std::vector<Listed> list = ReadEntries(json);
+			checkUnique(list);
 			const std::filesystem::path userFile = texturesDir / "terrain_materials.user.json";
 			if (isDefault && std::filesystem::exists(userFile)) {
-				for (Listed& user : ReadEntries(ReadJson(userFile))) {
+				currentFile = userFile;
+				std::vector<Listed> added = ReadEntries(ReadJson(userFile));
+				checkUnique(added);
+				for (Listed& user : added) {
 					const int found = IndexOf(list, user.material.name);
 					if (found >= 0) {
 						list[found] = std::move(user);
@@ -119,15 +132,10 @@ namespace materialsets
 						list.push_back(std::move(user));
 					}
 				}
+				currentFile = file;
 			}
 			if (list.empty() || static_cast<int>(list.size()) > maxMaterials) {
 				throw std::runtime_error("a set needs 1 to " + std::to_string(maxMaterials) + " materials, has " + std::to_string(list.size()));
-			}
-			std::set<std::string> names;
-			for (const Listed& e : list) {
-				if (!names.insert(e.material.name).second) {
-					throw std::runtime_error("material \"" + e.material.name + "\" is listed twice");
-				}
 			}
 
 			Set read;
@@ -164,7 +172,7 @@ namespace materialsets
 			return true;
 		}
 		catch (const std::exception& e) {
-			error = file.string() + ": " + e.what();
+			error = currentFile.string() + ": " + e.what();
 			return false;
 		}
 	}
@@ -176,7 +184,10 @@ namespace materialsets
 		for (std::filesystem::directory_iterator it(texturesDir / "sets", ec), end; !ec && it != end; it.increment(ec)) {
 			std::error_code fileError;
 			if (it->is_directory(fileError) && std::filesystem::exists(it->path() / "set.json", fileError)) {
-				ids.push_back(it->path().filename().string());
+				const std::string id = it->path().filename().string();
+				if (id != defaultId) {
+					ids.push_back(id);
+				}
 			}
 		}
 		std::sort(ids.begin(), ids.end());

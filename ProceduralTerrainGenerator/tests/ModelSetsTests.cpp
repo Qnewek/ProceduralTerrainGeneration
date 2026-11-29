@@ -65,6 +65,11 @@ TEST_CASE("ReadSet: default list with LOD defaults by kind, user file appended a
 	REQUIRE(modelsets::ReadSet(dir, modelsets::defaultId, set, error));
 	CHECK(set.models.size() == 5);
 	CHECK(set.models[2].asset == "fern_02");
+
+	//An error in the user file reports the user file path
+	WriteText(dir / "vegetation_models.user.json", "{ broken");
+	CHECK_FALSE(modelsets::ReadSet(dir, modelsets::defaultId, set, error));
+	CHECK(error.find("vegetation_models.user.json") != std::string::npos);
 }
 
 TEST_CASE("ReadSet: set folder, scale and fallback; bad files are errors")

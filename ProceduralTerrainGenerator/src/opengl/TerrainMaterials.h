@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -52,6 +53,8 @@ public:
 	uint64_t ListVersion() const { return listVersion; }
 	//Material drawn for numbers past the list
 	int Fallback() const { return fallback; }
+	//Selects a material by name for the TEXTURED mode preview (remembered if a reload/switch is in flight)
+	void SelectPreview(const std::string& name);
 	std::vector<std::string> Names() const;
 
 	//Binds the arrays to albedoUnit / detailUnit and the parameters to blockBinding, uploading them if they changed
@@ -96,9 +99,10 @@ private:
 	void UploadBlock();
 	//A set with its textures decoded and packed (no OpenGL), ready to Install
 	struct Loaded;
-	static std::shared_ptr<Loaded> Load(materialsets::Set set);
+	static std::shared_ptr<Loaded> Load(materialsets::Set set, std::shared_ptr<std::atomic<bool>> cancel = nullptr);
 	//Reads a set now and starts decoding it, the active one too (SwitchSet, ReloadSet)
 	bool StartLoad(const std::string& setId, std::string& error);
+	void CancelPendingJobs();
 	//GL thread: new arrays from the decoded set, the old ones deleted, the list replaced
 	void Install(Loaded& loaded);
 
@@ -113,11 +117,13 @@ private:
 	//Sets being decoded: only the job of the last request (wanted) is installed, older ones are dropped when they finish
 	struct Job {
 		uint64_t ticket = 0;
+		std::shared_ptr<std::atomic<bool>> cancel;
 		std::future<std::shared_ptr<Loaded>> result;
 	};
 	std::vector<Job> jobs;
 	uint64_t nextTicket = 0, wanted = 0;
 	std::string pendingSet;
+	std::string pendingPreview;
 
 	//Display parameters, edited by RenderPanels::MaterialSettings (a change sets blockOutdated)
 	int previewMaterial = 0;		//material drawn everywhere in the TEXTURED mode, until biomes choose materials

@@ -45,6 +45,8 @@ private:
 		bool open = false;
 		std::filesystem::path folder{};
 		std::string id{};
+		std::string filter{};
+		std::vector<std::string> existingIds{};
 		std::vector<assetimport::ModelRow> rows{};
 		std::map<std::string, std::string> fallback{};	//kind -> name of its stand-in, among the included rows
 	};
@@ -53,6 +55,7 @@ private:
 		bool open = false;
 		std::filesystem::path folder{};
 		std::string id{};
+		std::vector<std::string> existingIds{};
 		std::vector<assetimport::MaterialRow> rows{};
 		std::string fallback{};		//name of the fallback material, among the included rows
 		int resolution = 0;			//index into resolutions

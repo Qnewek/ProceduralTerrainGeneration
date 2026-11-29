@@ -94,6 +94,17 @@ TEST_CASE("ReferencedFiles decodes URIs, keeps subfolders, refuses ..")
 
 	WriteText(dir / "outside.gltf", Gltf("../outside.bin", "leaf.png"));
 	CHECK_FALSE(assetimport::ReferencedFiles(dir / "outside.gltf", relative, error));
+
+	//A .gltf whose scene lists a child node (Kenney / UniGLTF style) is repaired before listing references
+	WriteText(dir / "child_scene.gltf", R"({
+		"asset": { "version": "2.0" },
+		"buffers": [ { "uri": "child.bin", "byteLength": 4 } ],
+		"images": [ { "uri": "leaf.png" } ],
+		"nodes": [ { "name": "parent", "children": [ 1 ] }, { "name": "child" } ],
+		"scenes": [ { "nodes": [ 1 ] } ]
+	})");
+	REQUIRE_MESSAGE(assetimport::ReferencedFiles(dir / "child_scene.gltf", relative, error), error);
+	CHECK(relative == std::vector<std::filesystem::path>{ "child.bin", "leaf.png" });
 }
 
 TEST_CASE("CopyModel copies the glTF with its files, a GLB alone, and leaves nothing on failure")
@@ -115,6 +126,10 @@ TEST_CASE("CopyModel copies the glTF with its files, a GLB alone, and leaves not
 	WriteText(source / "Broken.gltf", Gltf("missing.bin", "textures/leaf.png"));
 	CHECK_FALSE(assetimport::CopyModel(source / "Broken.gltf", models, "broken", error));
 	CHECK_FALSE(std::filesystem::exists(models / "broken"));
+
+	WriteText(source / "NotModel.obj", "v 0 0 0\n");
+	CHECK_FALSE(assetimport::CopyModel(source / "NotModel.obj", models, "not_model", error));
+	CHECK_FALSE(std::filesystem::exists(models / "not_model"));
 }
 
 TEST_CASE("CopyModel copies a file referenced twice once")
@@ -215,12 +230,17 @@ TEST_CASE("AppendModel and AppendMaterial write the user file of the default set
 	std::string error;
 	REQUIRE_MESSAGE(assetimport::AppendModel(assetimport::ModelListFile(dir, "default"), entry, error), error);
 	modelsets::Set set;
-	REQUIRE_MESSAGE(modelsets::ReadSet(dir, "default", set, error), error);
+	REQUIRE_MESSAGE(modelsets::ReadSet(dir, modelsets::defaultId, set, error), error);
 	REQUIRE(set.models.size() == 2);
 	CHECK(set.models[1].name == "Bush");
 	CHECK(set.models[1].scale == 0.5f);
 	CHECK(set.models[1].lods == std::vector<uint32_t>{ 100 });
 	CHECK_FALSE(assetimport::AppendModel(assetimport::ModelListFile(dir, "default"), entry, error));
+	entry.scale = 2.0f;
+	REQUIRE_MESSAGE(assetimport::AppendModel(assetimport::ModelListFile(dir, "default"), entry, error, true), error);
+	REQUIRE_MESSAGE(modelsets::ReadSet(dir, modelsets::defaultId, set, error), error);
+	REQUIRE(set.models.size() == 2);
+	CHECK(set.models[1].scale == 2.0f);
 	CHECK(ReadText(dir / "vegetation_models.json") == base);
 
 	TerrainMaterial moss;
@@ -230,6 +250,16 @@ TEST_CASE("AppendModel and AppendMaterial write the user file of the default set
 	CHECK(ReadText(assetimport::MaterialListFile(dir, "default")).find("\"cliffMaterial\": \"Rock\"") != std::string::npos);
 	WriteText(dir / "sets" / "full" / "set.json", Materials(16));
 	CHECK_FALSE(assetimport::AppendMaterial(assetimport::MaterialListFile(dir, "full"), moss, "", error));
+	TerrainMaterial replacement;
+	replacement.name = "M0";
+	replacement.asset = "m0_new";
+	replacement.tileSize = 12.0f;
+	REQUIRE_MESSAGE(assetimport::AppendMaterial(assetimport::MaterialListFile(dir, "full"), replacement, "", error, true), error);
+	materialsets::Set full;
+	REQUIRE_MESSAGE(materialsets::ReadSet(dir, "full", full, error), error);
+	REQUIRE(full.materials.size() == 16);
+	CHECK(full.materials[0].asset == "m0_new");
+	CHECK(full.materials[0].tileSize == 12.0f);
 }
 
 TEST_CASE("ScanModels and ScanMaterials list a folder")
@@ -291,6 +321,10 @@ TEST_CASE("WriteModelSet and WriteMaterialSet create readable sets and refuse ba
 	}
 	CHECK_FALSE(assetimport::WriteMaterialSet(textureDir, "more", many, "M0", 0, error));
 	CHECK_FALSE(std::filesystem::exists(textureDir / "sets" / "more"));
+	CHECK_FALSE(assetimport::WriteMaterialSet(textureDir, "tiny_res", materials, "Grass", 8, error));
+	CHECK_FALSE(std::filesystem::exists(textureDir / "sets" / "tiny_res"));
+	CHECK_FALSE(assetimport::WriteMaterialSet(textureDir, "huge_res", materials, "Grass", 9000, error));
+	CHECK_FALSE(std::filesystem::exists(textureDir / "sets" / "huge_res"));
 }
 
 TEST_CASE("MapsFor takes the maps of the chosen albedo only; MaterialName drops map and size tokens")

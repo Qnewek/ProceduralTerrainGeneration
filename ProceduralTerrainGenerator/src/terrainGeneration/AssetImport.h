@@ -57,12 +57,15 @@ namespace assetimport
 	//File a new material of a set is listed in: terrain_materials.user.json for the default set, sets/<id>/set.json for the others
 	std::filesystem::path MaterialListFile(const std::filesystem::path& texturesDir, const std::string& setId);
 	//Appends a model to a list file (created as { "models": [] } when missing; other keys kept)
-	//@return false if the file already lists the name or cannot be written
-	bool AppendModel(const std::filesystem::path& listFile, const modelsets::Entry& entry, std::string& error);
+	//@param replace - true replaces an existing entry of the same name (used for vegetation_models.user.json)
+	//@return false if the file already lists the name (when !replace) or cannot be written
+	bool AppendModel(const std::filesystem::path& listFile, const modelsets::Entry& entry, std::string& error, bool replace = false);
 	//Appends a material to a list file (created when missing)
 	//@param cliffName - name of its cliff material, empty = none
-	//@return false if the file already lists the name or 16 materials, or cannot be written
-	bool AppendMaterial(const std::filesystem::path& listFile, const TerrainMaterial& material, const std::string& cliffName, std::string& error);
+	//@param replace - true replaces an existing entry of the same name (used for terrain_materials.user.json)
+	//@return false if the file already lists the name (when !replace) or 16 materials, or cannot be written
+	bool AppendMaterial(const std::filesystem::path& listFile, const TerrainMaterial& material, const std::string& cliffName, std::string& error,
+		bool replace = false);
 
 	//A model found in a folder, as the new set table edits it
 	struct ModelRow {

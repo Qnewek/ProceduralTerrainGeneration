@@ -251,11 +251,16 @@ bool VegetationModels::ReloadSet(std::string& error)
 
 void VegetationModels::SelectPreview(const std::string& name)
 {
+	if (!preview) {
+		return;
+	}
 	for (size_t i = 0; i < models.size(); i++) {
-		if (models[i].name == name && preview) {
+		if (models[i].name == name) {
 			preview->selected = static_cast<int>(i);
 			preview->variant = 0;
 			preview->lod = 0;
+			preview->valid = false;
+			break;
 		}
 	}
 }
@@ -392,7 +397,7 @@ VegetationModels::Loaded VegetationModels::Load(const LoadJob& job)
 	for (const vegetation::Material& material : loaded.mesh.materials) {
 		Loaded::Maps maps;
 		Image albedo;
-		if (!material.albedo.empty() && LoadImage(folder / material.albedo, 3, albedo)) {
+		if (!material.albedo.empty() && LoadImage(folder / material.albedo, 4, albedo)) {
 			maps.width = albedo.width;
 			maps.height = albedo.height;
 			const size_t texels = static_cast<size_t>(maps.width) * maps.height;
@@ -411,10 +416,10 @@ VegetationModels::Loaded VegetationModels::Load(const LoadJob& job)
 			maps.albedo.resize(texels * 4);
 			maps.detail.resize(texels * 4);
 			for (size_t i = 0; i < texels; i++) {
-				maps.albedo[i * 4 + 0] = albedo.pixels[i * 3 + 0];
-				maps.albedo[i * 4 + 1] = albedo.pixels[i * 3 + 1];
-				maps.albedo[i * 4 + 2] = albedo.pixels[i * 3 + 2];
-				maps.albedo[i * 4 + 3] = hasAlpha ? alpha.pixels[i] : 255;
+				maps.albedo[i * 4 + 0] = albedo.pixels[i * 4 + 0];
+				maps.albedo[i * 4 + 1] = albedo.pixels[i * 4 + 1];
+				maps.albedo[i * 4 + 2] = albedo.pixels[i * 4 + 2];
+				maps.albedo[i * 4 + 3] = hasAlpha ? alpha.pixels[i] : albedo.pixels[i * 4 + 3];
 				maps.detail[i * 4 + 0] = hasNormal ? normal.pixels[i * 3 + 0] : flatNormal;
 				maps.detail[i * 4 + 1] = hasNormal ? normal.pixels[i * 3 + 1] : flatNormal;
 				maps.detail[i * 4 + 2] = hasArm ? arm.pixels[i * 3 + 1] : defaultRoughness;

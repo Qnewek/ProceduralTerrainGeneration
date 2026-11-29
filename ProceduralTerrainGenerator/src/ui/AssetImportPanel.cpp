@@ -1,6 +1,7 @@
 #include "AssetImportPanel.h"
 
 #include <algorithm>
+#include <cctype>
 #include <optional>
 #include <system_error>
 #include <vector>
@@ -78,6 +79,17 @@ namespace
 		return names.empty() ? "Include at least one row" : std::string();
 	}
 
+	bool ContainsIgnoreCase(const std::string& haystack, const std::string& needle)
+	{
+		if (needle.empty()) {
+			return true;
+		}
+		const auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(), [](char a, char b) {
+			return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+		});
+		return it != haystack.end();
+	}
+
 	//File dialog starting in the folder of the last choice; a failure is reported in message
 	std::optional<std::filesystem::path> ChooseFile(const wchar_t* filter, std::filesystem::path& lastFolder, std::string& message, bool& failed)
 	{
@@ -131,8 +143,13 @@ void AssetImportPanel::Update(VegetationModels& models, TerrainMaterials& materi
 		failed = true;
 		return;
 	}
-	if (model && active) {
-		models.SelectPreview(result->name);
+	if (active) {
+		if (model) {
+			models.SelectPreview(result->name);
+		}
+		else {
+			materials.SelectPreview(result->name);
+		}
 	}
 	message = "Added \"" + result->name + "\" to the set " + result->setId;
 }
@@ -170,6 +187,7 @@ void AssetImportPanel::ModelsImGui(VegetationModels& models)
 				modelSetForm.open = true;
 				modelSetForm.folder = *folder;
 				modelSetForm.id = assetimport::SetId(platform::FileNameUtf8(*folder));
+				modelSetForm.existingIds = models.SetIds();
 			}
 		}
 		else if (!error.empty()) {
@@ -234,7 +252,7 @@ void AssetImportPanel::ModelFormImGui(VegetationModels& models)
 			entry.name = modelForm.name;
 			entry.kind = kinds[modelForm.kind];
 			entry.scale = modelForm.scale;
-			job.Start([source, modelsFolder, listFile, entry, setId]() mutable {
+			job.Start([source, modelsFolder, listFile, entry, setId, isDefault]() mutable {
 				Result result;
 				result.target = Result::Target::MODEL;
 				result.name = entry.name;
@@ -243,7 +261,7 @@ void AssetImportPanel::ModelFormImGui(VegetationModels& models)
 				if (!assetimport::CopyModel(source, modelsFolder, entry.asset, result.error)) {
 					return result;
 				}
-				if (!assetimport::AppendModel(listFile, entry, result.error)) {
+				if (!assetimport::AppendModel(listFile, entry, result.error, isDefault)) {
 					std::error_code ec;
 					std::filesystem::remove_all(modelsFolder / entry.asset, ec);
 					return result;
@@ -297,6 +315,7 @@ void AssetImportPanel::MaterialsImGui(TerrainMaterials& materials)
 				materialSetForm.open = true;
 				materialSetForm.folder = *folder;
 				materialSetForm.id = assetimport::SetId(platform::FileNameUtf8(*folder));
+				materialSetForm.existingIds = materials.SetIds();
 				materialSetForm.fallback = materialSetForm.rows[0].name;
 				for (size_t i = materialsets::maxMaterials; i < materialSetForm.rows.size(); i++) {
 					materialSetForm.rows[i].include = false;
@@ -430,7 +449,7 @@ void AssetImportPanel::MaterialFormImGui(TerrainMaterials& materials)
 			material.name = materialForm.name;
 			material.tileSize = materialForm.tileSize;
 			material.grass = 0.0f;
-			job.Start([folder, listFile, chosen, cliffName, material, setId]() mutable {
+			job.Start([folder, listFile, chosen, cliffName, material, setId, isDefault]() mutable {
 				Result result;
 				result.target = Result::Target::MATERIAL;
 				result.name = material.name;
@@ -443,7 +462,7 @@ void AssetImportPanel::MaterialFormImGui(TerrainMaterials& materials)
 				if (!assetimport::CopyMaterial(chosen, folder, material.asset, result.error)) {
 					return result;
 				}
-				if (!assetimport::AppendMaterial(listFile, material, cliffName, result.error)) {
+				if (!assetimport::AppendMaterial(listFile, material, cliffName, result.error, isDefault)) {
 					std::error_code ec;
 					std::filesystem::remove_all(folder / material.asset, ec);
 					return result;
@@ -467,7 +486,7 @@ void AssetImportPanel::MaterialFormImGui(TerrainMaterials& materials)
 void AssetImportPanel::ModelSetImGui(VegetationModels& models)
 {
 	ModelSetForm& form = modelSetForm;
-	ImGui::SetNextWindowSize(ImVec2(760, 480), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(760, 560), ImGuiCond_FirstUseEver);
 	if (!ImGui::Begin("New model set", &form.open)) {
 		ImGui::End();
 		return;
@@ -476,8 +495,40 @@ void AssetImportPanel::ModelSetImGui(VegetationModels& models)
 	utilities::InputString("Set id", form.id);
 	ImGui::SetItemTooltip("Folder res/vegetation/sets/<id>/ and the name in the \"Model set\" list");
 
+	utilities::InputString("Filter", form.filter);
+	std::vector<size_t> visible;
+	visible.reserve(form.rows.size());
+	int includedCount = 0;
+	for (size_t i = 0; i < form.rows.size(); i++) {
+		if (form.rows[i].include) {
+			includedCount++;
+		}
+		if (form.filter.empty()
+			|| ContainsIgnoreCase(form.rows[i].name, form.filter)
+			|| ContainsIgnoreCase(platform::ToUtf8(form.rows[i].file.lexically_relative(form.folder)), form.filter)) {
+			visible.push_back(i);
+		}
+	}
+	if (ImGui::Button("Select all")) {
+		for (const size_t i : visible) {
+			form.rows[i].include = true;
+		}
+	}
+	ImGui::SetItemTooltip("Applies to all rows (or matching rows when filtered)");
+	ImGui::SameLine();
+	if (ImGui::Button("Select none")) {
+		for (const size_t i : visible) {
+			form.rows[i].include = false;
+		}
+	}
+	ImGui::SetItemTooltip("Applies to all rows (or matching rows when filtered)");
+	ImGui::SameLine();
+	ImGui::TextDisabled("%d of %zu selected", includedCount, form.rows.size());
+
+	const float bottomHeight = ImGui::GetFrameHeightWithSpacing() * 7.5f;
+	const float tableHeight = std::max(140.0f, ImGui::GetContentRegionAvail().y - bottomHeight);
 	const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
-	if (ImGui::BeginTable("rows", 5, flags, ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing() * 6.0f))) {
+	if (ImGui::BeginTable("rows", 5, flags, ImVec2(0.0f, tableHeight))) {
 		ImGui::TableSetupScrollFreeze(0, 1);
 		ImGui::TableSetupColumn("Use", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("File");
@@ -485,28 +536,33 @@ void AssetImportPanel::ModelSetImGui(VegetationModels& models)
 		ImGui::TableSetupColumn("Kind");
 		ImGui::TableSetupColumn("Scale");
 		ImGui::TableHeadersRow();
-		for (size_t i = 0; i < form.rows.size(); i++) {
-			assetimport::ModelRow& row = form.rows[i];
-			ImGui::PushID(static_cast<int>(i));
-			ImGui::TableNextRow();
-			ImGui::TableNextColumn();
-			ImGui::Checkbox("##use", &row.include);
-			ImGui::TableNextColumn();
-			ImGui::TextUnformatted(platform::ToUtf8(row.file.lexically_relative(form.folder)).c_str());
-			ImGui::TableNextColumn();
-			ImGui::SetNextItemWidth(-FLT_MIN);
-			utilities::InputString("##name", row.name);
-			ImGui::TableNextColumn();
-			int kind = static_cast<int>(std::find_if(kinds, kinds + kindCount, [&](const char* k) { return row.kind == k; }) - kinds);
-			kind = std::min(kind, kindCount - 1);
-			ImGui::SetNextItemWidth(-FLT_MIN);
-			if (ImGui::Combo("##kind", &kind, kinds, kindCount)) {
-				row.kind = kinds[kind];
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(visible.size()));
+		while (clipper.Step()) {
+			for (int rowIdx = clipper.DisplayStart; rowIdx < clipper.DisplayEnd; rowIdx++) {
+				const size_t i = visible[static_cast<size_t>(rowIdx)];
+				assetimport::ModelRow& row = form.rows[i];
+				ImGui::PushID(static_cast<int>(i));
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::Checkbox("##use", &row.include);
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(platform::ToUtf8(row.file.lexically_relative(form.folder)).c_str());
+				ImGui::TableNextColumn();
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				utilities::InputString("##name", row.name);
+				ImGui::TableNextColumn();
+				int kind = static_cast<int>(std::find_if(kinds, kinds + kindCount, [&](const char* k) { return row.kind == k; }) - kinds);
+				kind = std::min(kind, kindCount - 1);
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				if (ImGui::Combo("##kind", &kind, kinds, kindCount)) {
+					row.kind = kinds[kind];
+				}
+				ImGui::TableNextColumn();
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				ImGui::DragFloat("##scale", &row.scale, 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::PopID();
 			}
-			ImGui::TableNextColumn();
-			ImGui::SetNextItemWidth(-FLT_MIN);
-			ImGui::DragFloat("##scale", &row.scale, 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::PopID();
 		}
 		ImGui::EndTable();
 	}
@@ -525,16 +581,21 @@ void AssetImportPanel::ModelSetImGui(VegetationModels& models)
 			if (ImGui::Selectable("(none)", chosen.empty())) {
 				chosen.clear();
 			}
-			for (const assetimport::ModelRow& r : form.rows) {
-				if (r.include && r.kind == kinds[k] && ImGui::Selectable(r.name.c_str(), r.name == chosen)) {
-					chosen = r.name;
+			for (size_t i = 0; i < form.rows.size(); i++) {
+				const assetimport::ModelRow& r = form.rows[i];
+				if (r.include && r.kind == kinds[k]) {
+					ImGui::PushID(static_cast<int>(i));
+					if (ImGui::Selectable(r.name.c_str(), r.name == chosen)) {
+						chosen = r.name;
+					}
+					ImGui::PopID();
 				}
 			}
 			ImGui::EndCombo();
 		}
 	}
 
-	std::string reason = SetIdProblem(form.id, models.SetIds());
+	std::string reason = SetIdProblem(form.id, form.existingIds);
 	if (reason.empty()) {
 		reason = RowsProblem(form.rows);
 	}
@@ -631,16 +692,21 @@ void AssetImportPanel::MaterialSetImGui(TerrainMaterials& materials)
 		form.fallback = first == form.rows.end() ? std::string() : first->name;
 	}
 	if (ImGui::BeginCombo("Fallback", form.fallback.c_str())) {
-		for (const assetimport::MaterialRow& r : form.rows) {
-			if (r.include && ImGui::Selectable(r.name.c_str(), r.name == form.fallback)) {
-				form.fallback = r.name;
+		for (size_t i = 0; i < form.rows.size(); i++) {
+			const assetimport::MaterialRow& r = form.rows[i];
+			if (r.include) {
+				ImGui::PushID(static_cast<int>(i));
+				if (ImGui::Selectable(r.name.c_str(), r.name == form.fallback)) {
+					form.fallback = r.name;
+				}
+				ImGui::PopID();
 			}
 		}
 		ImGui::EndCombo();
 	}
 	ImGui::SetItemTooltip("Drawn for material numbers past the set (biomes made for a set with more materials)");
 
-	std::string reason = SetIdProblem(form.id, materials.SetIds());
+	std::string reason = SetIdProblem(form.id, form.existingIds);
 	if (reason.empty()) {
 		reason = RowsProblem(form.rows);
 	}

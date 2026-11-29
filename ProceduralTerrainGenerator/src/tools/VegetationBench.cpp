@@ -203,10 +203,13 @@ namespace {
 		GpuHeightGenerator gpu;
 		ChunkWorld chunks;
 		VegetationModels models;
-		if (!gpu.Initialize() || !chunks.Initialize() || !models.Initialize("res/vegetation", sets.models)) {
+		TerrainMaterials materials;
+		if (!gpu.Initialize() || !chunks.Initialize() || !materials.Initialize("res/textures", sets.textures)
+			|| !models.Initialize("res/vegetation", sets.models)) {
 			std::cout << "[ERROR] Initialization failed" << std::endl;
 			return -1;
 		}
+		gpu.SetMaterials(static_cast<int>(materials.GetMaterials().size()), materials.Fallback());
 		while (models.LoadingCount() > 0 || models.IsBakingImpostors()) {
 			models.Update();
 			if (models.LoadingCount() > 0) {
@@ -250,11 +253,6 @@ namespace {
 		vegetation.SetDensity(density);
 		if (viewMetres > 0.0f) {
 			vegetation.SetTreeRange(viewMetres);
-		}
-		//Grass grows by the materials of the splat map; their textures are not needed for it
-		TerrainMaterials materials;
-		if (!materials.Initialize("res/textures", sets.textures)) {
-			return -1;
 		}
 		GrassLayer grass;
 		WaterSurface water;
