@@ -33,7 +33,8 @@ Plan napraw i rozwoju: `docs/ROADMAP.md` (ID zadań `B*`, `A*`, `F*` są tam zde
   Nie kładź tych DLL w `out/build` — aplikacja ruszy wtedy na CPU. Lokalnie llvmpipe: to samo w katalogu poza buildem, `GALLIUM_DRIVER=llvmpipe`.
 - Testy: `ctest --preset x64-release` (doctest, target `ptg_tests`, kod w `ProceduralTerrainGenerator/tests/`, `ptg_core` + `ptg_platform` + `telemetry/`).
   Presety `x64-*` pomijają testy z etykietą `gpu`; preset `x64-release-gpu` uruchamia `ptg_gpu_check --no-timings` i `ptg_veg_tools --vegetation-preview`.
-  Szczegóły doctesta: `out\build\x64-release\ptg_tests.exe`. Mapy testowe są niekwadratowe. Znany błąd = test z `doctest::should_fail()`
+  Szczegóły doctesta: `out\build\x64-release\ptg_tests.exe`. Pliki czytane przez testy: `tests/data/` (`PTG_TESTS_DIR`); `light_set.json` =
+  `light_set_json` z `terrain_materials.json` (pilnuje `tools/test_fetchers.py`) — zmiana listy materiałów wymaga nowej wersji tego pliku. Mapy testowe są niekwadratowe. Znany błąd = test z `doctest::should_fail()`
   i ID z ROADMAP; po naprawie błędu test zacznie zgłaszać niepowodzenie, wtedy usuń oznaczenie.
 - **Test generacji: `out\build\x64-release\ptg_gpu_check.exe`** (ukryte okno, potrzebny GPU z OpenGL 4.5; uruchamiaj po każdej
   zmianie shaderów generacji; narzędzia roślinności w `out\build\x64-release\ptg_veg_tools.exe`). Sprawdza: wartości skończone i w zakresie opcji (każda opcja, ridge, wyspy, metody terenu), determinizm i wpływ seeda,
@@ -170,7 +171,8 @@ ProceduralTerrainGenerator/
                                  godot/addons/ptg_import (wtyczka Godot 4: kafle siatki glTF, shader materiałów, kolizja, woda, MultiMesh roślin), README.md;
                                  sprawdzenie Godota: tools/check_godot_import.bat na paczkach z testu „Engine sample packs” (tests/engine/godot_import_check.gd)
   res/textures/terrain_materials.json   lista materiałów (kolejność = id); same tekstury w res/textures/terrain/ (poza gitem)
-tools/fetch_textures.py          pobiera tekstury materiałów (CC0, Poly Haven / ambientCG), tylko biblioteka standardowa Pythona
+tools/fetch_textures.py          pobiera tekstury materiałów (CC0, Poly Haven / ambientCG), tylko biblioteka standardowa Pythona;
+                                 `--set light` = te same materiały w 1K do res/textures/sets/light/ z set.json (`resolution` 512) — lekki zestaw
 tools/fetch_models.py            pobiera modele roślinności i kamieni (CC0 glTF, Poly Haven) z mapami alpha liści
 CMakeLists.txt, CMakePresets.json, vcpkg.json   build; GLFW, GLEW, glm, ImGui, ImPlot, stb, libtiff (z zlib, tylko ptg_core i testy), zlib (projekty .ptgmap, ptg_core) z vcpkg
 .github/workflows/build.yml      CI (Windows x64 Debug/Release, build + testy jednostkowe)
@@ -359,7 +361,10 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
 - Roślinność (Faza 4): modele glTF z Poly Haven nie są w gicie — `python tools/fetch_models.py` pobiera je do `res/vegetation/models/` (lista w `res/vegetation/vegetation_models.json`).
   `VegetationModels` wczytuje je w tle (wątki, bez GL) i instaluje w `Update` na wątku GL; LOD-y budowane przy pierwszym wczytaniu (`vegetation::BuildLods`) i trzymane
   w `res/vegetation/cache/` — zmiana algorytmu LOD-ów lub formatu wymaga podbicia `cacheVersion` w `VegetationMesh.cpp`, inaczej zostaną stare. Modele są w metrach
-  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG).
+  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG);
+  oba narzędzia `ptg_veg_tools` biorą `--model-set <id>` / `--texture-set <id>` (nieznany zestaw = błąd, nie cichy domyślny).
+  `LoadGltf` czyta plik do pamięci (`cgltf_parse`); scena wskazująca węzeł z rodzicem (Kenney / UniGLTF, niezgodne z glTF, cgltf: `invalid_gltf`)
+  dostaje korzenie tych węzłów (`RepairSceneRoots`) i plik jest parsowany ponownie. Lekki zestaw (Kenney Nature Kit + tekstury 1K): instrukcja w ROADMAP.
   Zestawy modeli (`ModelSets.*`, `ptg_config`, testy): zestaw domyślny = `vegetation_models.json` (+ opcjonalny `vegetation_models.user.json` dopisywany do niego),
   inne = `res/vegetation/sets/<id>/set.json` z modelami w `sets/<id>/models/` (poza gitem); pole `scale` na model, `fallback` {rodzaj → nazwa} = model zastępczy.
   Wszystko wskazuje modele po nazwie (biomy, presety, palety `.ptgmap`, manifest), więc format plików się nie zmienia: nazwa, której aktywny zestaw nie ma, idzie

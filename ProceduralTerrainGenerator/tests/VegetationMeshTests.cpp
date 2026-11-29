@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <lodepng.h>
@@ -278,6 +279,28 @@ TEST_CASE("BuildLods: fewer triangles per level, foliage share, ranges inside th
 	CHECK_FALSE(LoadCache(file, loaded, 999));
 	std::filesystem::remove(file);
 	CHECK_FALSE(LoadCache(file, loaded, 1234));
+}
+
+TEST_CASE("SaveCache: two writers of one cache at once both succeed and leave a readable file")
+{
+	//Two loads of the same model (a set reloaded while a worker still builds it) write the same cache path
+	std::vector<Material> materials{ Material{ "trunk" } };
+	SourceModel model;
+	model.parts.push_back(Grid(60));
+	const ModelMesh mesh = BuildLods(materials, { model }, { 10000, 1000 });
+	const std::filesystem::path file = TempFile("cache_twice.bin");
+	for (int round = 0; round < 40; round++) {
+		bool first = false, second = false;
+		std::thread other([&] { second = SaveCache(file, mesh, 77); });
+		first = SaveCache(file, mesh, 77);
+		other.join();
+		REQUIRE(first);
+		REQUIRE(second);
+		ModelMesh loaded;
+		REQUIRE(LoadCache(file, loaded, 77));
+		REQUIRE(loaded.indices == mesh.indices);
+	}
+	std::filesystem::remove(file);
 }
 
 TEST_CASE("SinkPerSlope: farthest reach over the low part of the model, branches higher up left out")
@@ -588,7 +611,9 @@ namespace {
 	}
 
 	//Binary glTF of one triangle whose base color texture is a PNG stored in the binary chunk (bufferView 1)
-	std::vector<unsigned char> TexturedGlb(const std::vector<unsigned char>& png)
+	//@param nodes, scenes - JSON of the node and scene lists
+	std::vector<unsigned char> TexturedGlb(const std::vector<unsigned char>& png, const std::string& nodes = R"([ { "mesh": 0 } ])",
+		const std::string& scenes = R"([ { "nodes": [ 0 ] } ])")
 	{
 		const float positions[9] = { 0, 0, 0, 0, 0, 1, 1, 0, 0 };
 		std::vector<unsigned char> bin(reinterpret_cast<const unsigned char*>(positions), reinterpret_cast<const unsigned char*>(positions) + 36);
@@ -604,8 +629,8 @@ namespace {
 			"textures": [ { "source": 0 } ],
 			"materials": [ { "name": "leaf", "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } } ],
 			"meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0 } ] } ],
-			"nodes": [ { "mesh": 0 } ],
-			"scenes": [ { "nodes": [ 0 ] } ] })";
+			"nodes": )" + nodes + R"(,
+			"scenes": )" + scenes + R"( })";
 		while (json.size() % 4 != 0) {
 			json += ' ';
 		}
@@ -679,6 +704,24 @@ TEST_CASE("LoadGltf extracts a bufferView image of a .glb")
 	const auto written = std::filesystem::last_write_time(image);
 	REQUIRE(LoadGltf(folder / "bush.glb", materials, variants, error));
 	CHECK(std::filesystem::last_write_time(image) == written);
+	std::filesystem::remove_all(folder.parent_path());
+}
+
+TEST_CASE("LoadGltf takes a scene listing a child node (Kenney / UniGLTF files) as the child's root")
+{
+	const std::filesystem::path folder = ModelFolder("child_in_scene", "tree");
+	//The scene lists node 1, whose parent is node 0: invalid glTF that cgltf refuses as it is
+	const std::vector<unsigned char> glb = TexturedGlb(TinyPng(), R"([ { "name": "tmpParent", "children": [ 1 ], "translation": [ 0, 1, 0 ] },
+		{ "name": "tree", "mesh": 0, "translation": [ 0, 2, 0 ] } ])", R"([ { "nodes": [ 1 ] } ])");
+	WriteBytes(folder / "tree.glb", glb.data(), glb.size());
+	std::vector<Material> materials;
+	std::vector<SourceModel> variants;
+	std::string error;
+	REQUIRE_MESSAGE(LoadGltf(folder / "tree.glb", materials, variants, error), error);
+	REQUIRE(variants.size() == 1);
+	REQUIRE_FALSE(variants[0].parts.empty());
+	//Both transforms apply: the root (y + 1) and the node (y + 2)
+	CHECK(variants[0].parts[0].vertices[0].position.y == doctest::Approx(3.0f));
 	std::filesystem::remove_all(folder.parent_path());
 }
 

@@ -291,14 +291,17 @@ namespace assetimport
 			}
 			cgltf_decode_uri(uri.data());
 			uri.resize(std::char_traits<char>::length(uri.c_str()));
-			const std::filesystem::path file = FromUtf8(uri);
+			//Normal form, so "a.png" and "./a.png" are one file (copied once)
+			const std::filesystem::path file = FromUtf8(uri).lexically_normal();
 			const bool leaves = std::any_of(file.begin(), file.end(), [](const std::filesystem::path& part) { return part == ".."; });
 			if (file.has_root_name() || file.has_root_directory() || leaves) {
 				error = Utf8(gltf.filename()) + " refers to " + uri + " outside its folder";
 				relative.clear();
 				return false;
 			}
-			relative.push_back(file);
+			if (std::find(relative.begin(), relative.end(), file) == relative.end()) {
+				relative.push_back(file);
+			}
 		}
 		return true;
 	}

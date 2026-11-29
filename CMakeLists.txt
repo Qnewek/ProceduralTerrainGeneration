@@ -338,6 +338,8 @@ add_executable(ptg_tests
 	${PTG_DIR}/tests/TestMain.cpp
 )
 target_include_directories(ptg_tests PRIVATE ${PTG_SRC}/telemetry)
+# Files the tests read (tests/data), e.g. the light set.json pinned by tools/test_fetchers.py
+target_compile_definitions(ptg_tests PRIVATE PTG_TESTS_DIR="${PTG_DIR}/tests")
 # cgltf reads the exported .glb files back (its implementation is in ptg_mesh)
 target_include_directories(ptg_tests SYSTEM PRIVATE ${CGLTF_INCLUDE_DIRS})
 target_link_libraries(ptg_tests PRIVATE ptg_core ptg_platform doctest::doctest lodepng nlohmann_json::nlohmann_json TIFF::TIFF)

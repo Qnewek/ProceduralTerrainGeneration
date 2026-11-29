@@ -212,5 +212,57 @@ class FetchSecurityTests(unittest.TestCase):
             self.assertEqual((amb_dir / "normal.jpg").read_bytes(), normal)
 
 
+class LightTextureSetTests(unittest.TestCase):
+    MATERIALS = [
+        {"name": "Grass", "asset": "Grass004", "source": "ambientcg", "tileSize": 6.0},
+        {"name": "Rock", "asset": "rock_face", "source": "polyhaven", "tileSize": 8.0, "cliffMaterial": "Rock"},
+    ]
+
+    def test_light_set_json_keeps_the_list(self):
+        data = fetch_textures.light_set_json(self.MATERIALS)
+        self.assertEqual([m["name"] for m in data["materials"]], ["Grass", "Rock"])
+        self.assertEqual(data["materials"][1]["tileSize"], 8.0)
+        self.assertEqual(data["materials"][1]["cliffMaterial"], "Rock")
+        self.assertEqual(data["resolution"], 512)
+        self.assertEqual(data["fallback"], "Grass")
+
+    def test_light_set_json_of_the_real_list_equals_the_fixture_ptg_tests_reads(self):
+        # ptg_tests ("Material ReadSet reads the light set.json…") reads this fixture with materialsets::ReadSet;
+        # after a change of terrain_materials.json or light_set_json, write the fixture again from light_set_json
+        materials = json.loads((fetch_textures.ROOT / "terrain_materials.json").read_text(encoding="utf-8"))["materials"]
+        fixture = TOOLS_DIR.parent / "ProceduralTerrainGenerator" / "tests" / "data" / "light_set.json"
+        self.assertEqual(fetch_textures.light_set_json(materials), json.loads(fixture.read_text(encoding="utf-8")))
+
+    def test_target_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with mock.patch.object(fetch_textures, "ROOT", root):
+                self.assertEqual(fetch_textures.target_folder("default"), root / "terrain")
+                self.assertEqual(fetch_textures.target_folder("light"), root / "sets" / "light")
+
+    def test_main_light_downloads_1k_and_writes_set_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "terrain_materials.json").write_text(json.dumps({"materials": self.MATERIALS}), encoding="utf-8")
+            calls = []
+
+            def fake(asset, resolution, folder):
+                calls.append((asset, resolution, pathlib.Path(folder)))
+                (pathlib.Path(folder) / "albedo.jpg").write_bytes(b"x")
+                fetch_common.mark_complete(folder, resolution)
+
+            fetchers = {"polyhaven": fake, "ambientcg": fake}
+            with mock.patch.object(fetch_textures, "ROOT", root), mock.patch.dict(fetch_textures.FETCHERS, fetchers):
+                self.assertEqual(fetch_textures.main(["--set", "light"]), 0)
+                self.assertEqual(calls, [("Grass004", "1k", root / "sets" / "light" / "Grass004"),
+                                         ("rock_face", "1k", root / "sets" / "light" / "rock_face")])
+                written = json.loads((root / "sets" / "light" / "set.json").read_text(encoding="utf-8"))
+                self.assertEqual(written["resolution"], 512)
+                # A second run skips complete materials
+                calls.clear()
+                self.assertEqual(fetch_textures.main(["--set", "light"]), 0)
+                self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,7 @@ namespace {
 	}
 }
 
-int RunVegetationPreview(const std::string& folder)
+int RunVegetationPreview(const std::string& folder, const ToolSets& sets)
 {
 	if (!glfwInit()) {
 		std::cout << "[ERROR] Failed to initialize GLFW" << std::endl;
@@ -111,7 +111,7 @@ int RunVegetationPreview(const std::string& folder)
 	else {
 		//The GL objects must go before the context does
 		VegetationModels models;
-		if (models.Initialize("res/vegetation")) {
+		if (models.Initialize("res/vegetation", sets.models)) {
 			WaitForModels(models);
 			std::error_code error;
 			std::filesystem::create_directories(folder, error);

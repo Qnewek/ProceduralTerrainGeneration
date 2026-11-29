@@ -106,6 +106,22 @@ TEST_CASE("Material ReadSet: set folder, resolution, unknown fallback = 0, bad f
 	CHECK(materialsets::ReadSet(dir, "full", set, error));
 }
 
+TEST_CASE("Material ReadSet reads the light set.json of tools/fetch_textures.py --set light")
+{
+	//tests/data/light_set.json = light_set_json(terrain_materials.json), pinned by tools/test_fetchers.py
+	const std::filesystem::path fixture = std::filesystem::path(PTG_TESTS_DIR) / "data" / "light_set.json";
+	REQUIRE(std::filesystem::exists(fixture));
+	const std::filesystem::path dir = TestDir("light_fixture");
+	std::filesystem::create_directories(dir / "sets" / "light");
+	std::filesystem::copy_file(fixture, dir / "sets" / "light" / "set.json");
+	materialsets::Set set;
+	std::string error;
+	REQUIRE_MESSAGE(materialsets::ReadSet(dir, "light", set, error), error);
+	CHECK(set.resolution == 512);
+	REQUIRE(set.materials.size() >= 1);
+	CHECK(set.materials[static_cast<size_t>(set.fallback)].name == "Grass");
+}
+
 TEST_CASE("Material ListSets: default first, then folders with set.json sorted")
 {
 	const std::filesystem::path dir = TestDir("list");

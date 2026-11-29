@@ -117,6 +117,23 @@ TEST_CASE("CopyModel copies the glTF with its files, a GLB alone, and leaves not
 	CHECK_FALSE(std::filesystem::exists(models / "broken"));
 }
 
+TEST_CASE("CopyModel copies a file referenced twice once")
+{
+	const std::filesystem::path dir = TestDir("copy_model_twice");
+	const std::filesystem::path source = dir / "download", models = dir / "set" / "models";
+	//Two images on one file, once written with ./
+	WriteText(source / "Bush.gltf", R"({ "asset": { "version": "2.0" }, "buffers": [ { "uri": "bush.bin", "byteLength": 4 } ],
+		"images": [ { "uri": "textures/leaf.png" }, { "uri": "./textures/leaf.png" } ] })");
+	WriteText(source / "bush.bin", "abcd");
+	WritePng(source / "textures" / "leaf.png", { 0, 255, 0 });
+	std::vector<std::filesystem::path> relative;
+	std::string error;
+	REQUIRE_MESSAGE(assetimport::ReferencedFiles(source / "Bush.gltf", relative, error), error);
+	CHECK(relative == std::vector<std::filesystem::path>{ "bush.bin", "textures/leaf.png" });
+	REQUIRE_MESSAGE(assetimport::CopyModel(source / "Bush.gltf", models, "bush", error), error);
+	CHECK(std::filesystem::exists(models / "bush" / "textures" / "leaf.png"));
+}
+
 TEST_CASE("Classify map kinds from file names")
 {
 	using assetimport::Classify;

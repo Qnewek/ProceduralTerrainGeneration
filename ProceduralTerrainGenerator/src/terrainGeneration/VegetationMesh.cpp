@@ -5,17 +5,23 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <iostream>
+#include <iterator>
+#include <mutex>
 #include <numeric>
 #include <optional>
+#include <sstream>
 #include <system_error>
 #include <unordered_map>
 
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 #include <meshoptimizer.h>
+#include <nlohmann/json.hpp>
 #include "stb_image.h"
 
 #include "FileIO.h"
@@ -269,7 +275,7 @@ namespace vegetation
 		}
 
 		template <typename T>
-		void Write(std::ofstream& out, const T& value)
+		void Write(std::ostream& out, const T& value)
 		{
 			out.write(reinterpret_cast<const char*>(&value), sizeof(T));
 		}
@@ -279,7 +285,7 @@ namespace vegetation
 			return static_cast<bool>(in.read(reinterpret_cast<char*>(&value), sizeof(T)));
 		}
 		template <typename T>
-		void WriteVector(std::ofstream& out, const std::vector<T>& values)
+		void WriteVector(std::ostream& out, const std::vector<T>& values)
 		{
 			Write(out, static_cast<uint64_t>(values.size()));
 			out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(values.size() * sizeof(T)));
@@ -294,7 +300,7 @@ namespace vegetation
 			values.resize(static_cast<size_t>(count));
 			return static_cast<bool>(in.read(reinterpret_cast<char*>(values.data()), static_cast<std::streamsize>(count * sizeof(T))));
 		}
-		void WriteString(std::ofstream& out, const std::string& text)
+		void WriteString(std::ostream& out, const std::string& text)
 		{
 			Write(out, static_cast<uint32_t>(text.size()));
 			out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -591,6 +597,106 @@ namespace vegetation
 		return false;
 	}
 
+	namespace {
+		uint32_t Read32(const std::vector<char>& bytes, size_t at)
+		{
+			uint32_t value = 0;
+			for (int i = 3; i >= 0; i--) {
+				value = (value << 8) | static_cast<unsigned char>(bytes[at + i]);
+			}
+			return value;
+		}
+
+		void Put32(std::vector<char>& out, uint32_t value)
+		{
+			for (int i = 0; i < 4; i++) {
+				out.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+			}
+		}
+	}
+
+	//glTF files whose scene lists nodes that have a parent (the Kenney kits, exported by UniGLTF) break the rule that a scene lists
+	//root nodes, and cgltf refuses them; the scene gets the roots of those nodes instead (each root once, in order)
+	//@param bytes - a .gltf text or a .glb; replaced by the repaired file
+	//@return false if the file has no such scene or cannot be read
+	static bool RepairSceneRoots(std::vector<char>& bytes)
+	{
+		const bool glb = bytes.size() >= 20 && std::memcmp(bytes.data(), "glTF", 4) == 0;
+		const size_t jsonStart = glb ? 20 : 0;
+		const size_t jsonLength = glb ? Read32(bytes, 12) : bytes.size();
+		if (jsonStart + jsonLength > bytes.size()) {
+			return false;
+		}
+		nlohmann::json json = nlohmann::json::parse(bytes.begin() + static_cast<std::ptrdiff_t>(jsonStart),
+			bytes.begin() + static_cast<std::ptrdiff_t>(jsonStart + jsonLength), nullptr, false);
+		if (json.is_discarded() || !json.is_object() || !json.contains("nodes") || !json["nodes"].is_array()
+			|| !json.contains("scenes") || !json["scenes"].is_array()) {
+			return false;
+		}
+		const nlohmann::json& nodes = json["nodes"];
+		const int count = static_cast<int>(nodes.size());
+		std::vector<int> parent(count, -1);
+		for (int i = 0; i < count; i++) {
+			if (!nodes[i].is_object() || !nodes[i].contains("children") || !nodes[i]["children"].is_array()) {
+				continue;
+			}
+			for (const nlohmann::json& child : nodes[i]["children"]) {
+				if (child.is_number_integer() && child.get<int>() >= 0 && child.get<int>() < count && parent[child.get<int>()] < 0) {
+					parent[child.get<int>()] = i;
+				}
+			}
+		}
+		bool changed = false;
+		for (nlohmann::json& scene : json["scenes"]) {
+			if (!scene.is_object() || !scene.contains("nodes") || !scene["nodes"].is_array()) {
+				continue;
+			}
+			std::vector<int> roots;
+			for (const nlohmann::json& node : scene["nodes"]) {
+				if (!node.is_number_integer() || node.get<int>() < 0 || node.get<int>() >= count) {
+					return false;
+				}
+				int root = node.get<int>();
+				//At most count steps up: a cycle of parents is not repaired
+				for (int step = 0; parent[root] >= 0; step++) {
+					if (step >= count) {
+						return false;
+					}
+					root = parent[root];
+				}
+				changed = changed || root != node.get<int>();
+				if (std::find(roots.begin(), roots.end(), root) == roots.end()) {
+					roots.push_back(root);
+				}
+			}
+			scene["nodes"] = roots;
+		}
+		if (!changed) {
+			return false;
+		}
+		std::string text = json.dump();
+		if (!glb) {
+			bytes.assign(text.begin(), text.end());
+			return true;
+		}
+		while (text.size() % 4 != 0) {
+			text += ' ';
+		}
+		//Header and the new JSON chunk, then the chunks after the old JSON (the binary chunk) as they were
+		const std::vector<char> rest(bytes.begin() + static_cast<std::ptrdiff_t>(jsonStart + jsonLength), bytes.end());
+		std::vector<char> repaired;
+		repaired.reserve(20 + text.size() + rest.size());
+		Put32(repaired, Read32(bytes, 0));
+		Put32(repaired, Read32(bytes, 4));
+		Put32(repaired, static_cast<uint32_t>(20 + text.size() + rest.size()));
+		Put32(repaired, static_cast<uint32_t>(text.size()));
+		Put32(repaired, Read32(bytes, 16));
+		repaired.insert(repaired.end(), text.begin(), text.end());
+		repaired.insert(repaired.end(), rest.begin(), rest.end());
+		bytes = std::move(repaired);
+		return true;
+	}
+
 	bool LoadGltf(const std::filesystem::path& file, std::vector<Material>& materials, std::vector<SourceModel>& variants, std::string& error)
 	{
 		materials.clear();
@@ -598,8 +704,20 @@ namespace vegetation
 		cgltf_options options{};
 		cgltf_data* data = nullptr;
 		const std::string path = file.string();
-		if (cgltf_parse_file(&options, path.c_str(), &data) != cgltf_result_success) {
-			error = "cannot parse " + path;
+		//Parsed from memory, so a refused file can be repaired; the binary chunk of a .glb stays in bytes until cgltf_free
+		std::ifstream in(file, std::ios::binary);
+		std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+		if (!in.is_open()) {
+			error = "cannot open " + path;
+			return false;
+		}
+		cgltf_result parsed = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
+		if (parsed == cgltf_result_invalid_gltf && RepairSceneRoots(bytes)) {
+			std::cout << "[LOG] LoadGltf: the scene of " << path << " lists nodes that have a parent; their roots are used" << std::endl;
+			parsed = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
+		}
+		if (parsed != cgltf_result_success) {
+			error = "cannot parse " + path + " (cgltf result " + std::to_string(static_cast<int>(parsed)) + ")";
 			return false;
 		}
 		if (cgltf_load_buffers(&options, data, path.c_str()) != cgltf_result_success) {
@@ -1072,15 +1190,10 @@ namespace vegetation
 
 	bool SaveCache(const std::filesystem::path& file, const ModelMesh& mesh, uint64_t key)
 	{
-		std::error_code ignored;
-		std::filesystem::create_directories(file.parent_path(), ignored);
-		//Written under another name and renamed, so a broken-off write never leaves a damaged cache
-		const std::filesystem::path temporary = file.string() + ".part";
+		//Built in memory and written under a unique temporary name, then renamed (WriteFileAtomic): a broken-off write never
+		//leaves a damaged cache, and two loads of one model writing the same cache at once do not share a temporary file
+		std::ostringstream out(std::ios::binary);
 		{
-			std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-			if (!out) {
-				return false;
-			}
 			out.write(cacheMagic, sizeof(cacheMagic));
 			Write(out, cacheVersion);
 			Write(out, key);
@@ -1110,18 +1223,15 @@ namespace vegetation
 				}
 			}
 			if (!out) {
-				out.close();
-				std::filesystem::remove(temporary, ignored);
 				return false;
 			}
 		}
-		std::filesystem::rename(temporary, file, ignored);
-		if (ignored) {
-			std::error_code removeErr;
-			std::filesystem::remove(temporary, removeErr);
-			return false;
-		}
-		return true;
+		const std::string bytes = std::move(out).str();
+		std::string error;
+		//One write at a time: on Windows two renames onto one file at once fail. Cache writes are rare and short
+		static std::mutex writing;
+		const std::lock_guard<std::mutex> lock(writing);
+		return WriteFileAtomic(file, bytes.data(), bytes.size(), error);
 	}
 
 	bool LoadCache(const std::filesystem::path& file, ModelMesh& mesh, uint64_t key)
