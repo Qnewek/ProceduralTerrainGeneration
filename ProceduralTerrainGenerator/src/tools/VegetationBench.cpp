@@ -253,7 +253,7 @@ namespace {
 		}
 		//Grass grows by the materials of the splat map; their textures are not needed for it
 		TerrainMaterials materials;
-		if (!materials.Initialize("res/textures/terrain_materials.json", "res/textures/terrain")) {
+		if (!materials.Initialize("res/textures")) {
 			return -1;
 		}
 		GrassLayer grass;

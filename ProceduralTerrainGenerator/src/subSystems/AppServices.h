@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +24,9 @@ public:
 
 	//Loads the material list and starts loading the vegetation models; a missing list is only reported
 	void Initialize();
+	//Every frame, before the modes: installs a material set that finished loading (TerrainMaterials::Update) and follows a new list
+	//(MaterialNames, the generator's material mapping)
+	void Update();
 
 	TerrainMaterials* Materials() { return materials.get(); }
 	VegetationModels* Vegetation() { return vegetation.get(); }
@@ -46,6 +50,7 @@ private:
 	std::unique_ptr<TerrainMaterials> materials;
 	std::unique_ptr<VegetationModels> vegetation;
 	std::vector<std::string> materialNames;
+	uint64_t materialsListVersion = 0;	//TerrainMaterials::ListVersion of materialNames
 	std::unique_ptr<GpuHeightGenerator> generator;
 	std::unique_ptr<GpuErosion> erosion;
 	std::unique_ptr<WaterSurface> water;

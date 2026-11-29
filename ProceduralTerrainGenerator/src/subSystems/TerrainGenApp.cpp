@@ -245,6 +245,7 @@ void TerrainGenApp::Start()
             ReloadShaders();
         }
         reloadKeyWasDown = reloadKeyDown;
+        services.Update();
         services.Vegetation()->Update();
 
         //The active mode installs finished background generation and starts the pending one; the others only finish what has to

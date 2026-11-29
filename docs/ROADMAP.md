@@ -879,7 +879,8 @@ oryginał tylko w pamięci i w projekcie („Wróć do oryginału”), plus Cofn
 nowy zestaw — i przełącza zestawy w aplikacji. Obecne 14 modeli Poly Haven i 11 materiałów zostają zestawami domyślnymi. Drugi, lżejszy zestaw
 sprawdza wgrywanie i daje tańszą opcję na słabszy sprzęt.
 **Status:** etap (1) wdrożony 2026-11-29 (zestawy modeli, loader z `scale`/`baseColorFactor`/obrazami osadzonymi, modele zastępcze, przełączanie w locie,
-combo „Model set”), czeka na sprawdzenie wyglądu przez właściciela; etapy (2)–(4) do wdrożenia.
+combo „Model set”); etap (2) wdrożony 2026-11-29 (zestawy tekstur z własną listą i `fallback`, przeskalowanie map do `resolution`, przełączanie
+w tle, combo „Texture set”), czeka na sprawdzenie wyglądu przez właściciela; etapy (3)–(4) do wdrożenia.
 
 Stan wyjściowy (z analizy kodu):
 - Modele: biomy, presety, paleta roślin z pędzla w `.ptgmap`, eksport i importery wskazują model **po nazwie** (`PreparePlants`, `placedplants::ToPlaced`);

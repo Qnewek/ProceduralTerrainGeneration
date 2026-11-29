@@ -66,6 +66,14 @@ public:
 	//@return false if a shader could not be built
 	bool Initialize();
 	void ReloadShaders();
+	//Materials of the active material set (TerrainMaterials): biome and river bed materials past the list are generated as the fallback
+	//(materialsets::Resolve), so the splat map holds only materials of the list. Not world config: the set belongs to the machine.
+	//Default: every material, nothing remapped
+	void SetMaterials(int count, int fallback)
+	{
+		materialCount = count;
+		fallbackMaterial = fallback;
+	}
 
 	//Fractal simplex noise (height_compute.shader, common/noise.glsl)
 	//@param target - GL_R32F
@@ -134,6 +142,8 @@ private:
 	void RunBiomeShader(const BiomeConfig& biomes, const TerrainConfig& terrain, const MapArea& area, TextureClass& colors, TextureClass& ids,
 		TextureClass* splat, TextureClass* height, const RiverInput* rivers);
 
+	int materialCount = 16;		//SetMaterials (biome::maxMaterials)
+	int fallbackMaterial = 0;
 	std::unique_ptr<Shader> heightShader, biomeShader, mapBiomeShader;
 	//Bound as the painted biomes when there are none (1x1, slot 0)
 	std::unique_ptr<TextureClass> noPaint;

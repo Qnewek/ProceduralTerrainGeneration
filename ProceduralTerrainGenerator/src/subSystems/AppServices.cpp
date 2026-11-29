@@ -18,19 +18,35 @@ AppServices::~AppServices()
 
 void AppServices::Initialize()
 {
+	//The sets chosen last time (the Materials and Vegetation tabs write them)
+	const modelsets::Settings settings = modelsets::ReadSettings(modelsets::settingsFile);
 	//Without the list the TEXTURED mode has nothing to show, but the rest of the app works
 	materials = std::make_unique<TerrainMaterials>();
-	if (!materials->Initialize("res/textures/terrain_materials.json", "res/textures/terrain")) {
+	if (!materials->Initialize("res/textures", settings.textureSet)) {
 		std::cout << "[ERROR] Terrain materials not loaded" << std::endl;
 	}
-	materialNames.clear();
-	for (const TerrainMaterial& m : materials->GetMaterials()) {
-		materialNames.push_back(m.name);
-	}
-	//Optional as well: without it there is no vegetation. The model set chosen last time (the Vegetation tab writes it)
+	materialNames = materials->Names();
+	materialsListVersion = materials->ListVersion();
+	//Optional as well: without it there is no vegetation
 	vegetation = std::make_unique<VegetationModels>();
-	if (!vegetation->Initialize("res/vegetation", modelsets::ReadSettings(modelsets::settingsFile).modelSet)) {
+	if (!vegetation->Initialize("res/vegetation", settings.modelSet)) {
 		std::cout << "[ERROR] Vegetation models not loaded" << std::endl;
+	}
+}
+
+void AppServices::Update()
+{
+	if (!materials) {
+		return;
+	}
+	materials->Update();
+	//Another material set: its names, and the generator maps biome materials past its list to the fallback
+	if (materials->ListVersion() != materialsListVersion) {
+		materialsListVersion = materials->ListVersion();
+		materialNames = materials->Names();
+		if (generator) {
+			generator->SetMaterials(static_cast<int>(materialNames.size()), materials->Fallback());
+		}
 	}
 }
 
@@ -41,6 +57,9 @@ GpuHeightGenerator* AppServices::Generator()
 		if (!made->Initialize()) {
 			std::cout << "[ERROR] AppServices: the generation shaders could not be built" << std::endl;
 			return nullptr;
+		}
+		if (materials && !materials->GetMaterials().empty()) {
+			made->SetMaterials(static_cast<int>(materials->GetMaterials().size()), materials->Fallback());
 		}
 		generator = std::move(made);
 	}

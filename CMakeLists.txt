@@ -85,6 +85,7 @@ add_library(ptg_config STATIC
 	${PTG_SRC}/terrainGeneration/FileIO.cpp
 	${PTG_SRC}/terrainGeneration/LandStats.cpp
 	${PTG_SRC}/terrainGeneration/ModelSets.cpp
+	${PTG_SRC}/terrainGeneration/MaterialSets.cpp
 	${PTG_SRC}/terrainGeneration/NestedSpline.cpp
 	${PTG_SRC}/terrainGeneration/Places.cpp
 	${PTG_SRC}/terrainGeneration/Preset.cpp
@@ -315,6 +316,7 @@ add_executable(ptg_tests
 	${PTG_DIR}/tests/MeshExportTests.cpp
 	${PTG_DIR}/tests/MeshFileTests.cpp
 	${PTG_DIR}/tests/ModelSetsTests.cpp
+	${PTG_DIR}/tests/MaterialSetsTests.cpp
 	${PTG_DIR}/tests/NestedSplineTests.cpp
 	${PTG_DIR}/tests/PermutationTests.cpp
 	${PTG_DIR}/tests/PlacedPlantsTests.cpp

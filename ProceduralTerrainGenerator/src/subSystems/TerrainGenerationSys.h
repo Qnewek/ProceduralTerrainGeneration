@@ -69,6 +69,7 @@ private:
 	VegetationLayer vegetationLayer;
 	VegetationModels* vegetationModels = nullptr;
 	uint64_t plantModelsListVersion = 0;	//VegetationModels::ListVersion the biome editor lists the models of
+	uint64_t materialsListVersion = 0;	//TerrainMaterials::ListVersion the biome editor lists the materials of
 	//Grass near the camera; grows on the materials of the application
 	GrassLayer grass;
 	//Sea, rivers and lakes; shared with the Imported map mode (AppServices)

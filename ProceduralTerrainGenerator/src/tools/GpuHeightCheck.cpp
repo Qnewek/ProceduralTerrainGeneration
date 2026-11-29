@@ -679,7 +679,31 @@ namespace {
 		const int sharpStep = LargestWeightStep(GenerateSplat(gpu, sharp, MapArea{}, mapWidth, mapHeight)), evenStep = LargestWeightStep(evenWeights);
 		const bool blendOk = evenStep < sharpStep;
 		Report("materials: blending", "largest step " + std::to_string(sharpStep) + " -> " + std::to_string(evenStep), blendOk);
-		return sumOk && singleOk && patchOk && blendOk;
+
+		//A material set of 4 with fallback 2: the numbers 4-15 of the table are drawn as material 2. Without patches the mix is linear,
+		//so the weights of 4-15 add to material 2 (up to the rounding of each 8-bit weight)
+		BiomeConfig linear = BiomeConfig::Default();
+		linear.materialPatchiness = 0.0f;
+		const auto unmapped = GenerateSplat(gpu, linear, MapArea{}, mapWidth, mapHeight);
+		gpu.SetMaterials(4, 2);
+		const auto mapped = GenerateSplat(gpu, linear, MapArea{}, mapWidth, mapHeight);
+		gpu.SetMaterials(biome::maxMaterials, 0);
+		int pastList = 0, keptError = 0, fallbackError = 0;
+		for (size_t i = 0; i < mapped.size(); i++) {
+			int folded = unmapped[i][2];
+			for (int m = 4; m < biome::maxMaterials; m++) {
+				pastList = std::max(pastList, mapped[i][m]);
+				folded += unmapped[i][m];
+			}
+			for (int m : { 0, 1, 3 }) {
+				keptError = std::max(keptError, std::abs(mapped[i][m] - unmapped[i][m]));
+			}
+			fallbackError = std::max(fallbackError, std::abs(mapped[i][2] - folded));
+		}
+		const bool setOk = pastList == 0 && keptError <= 1 && fallbackError <= 4;
+		Report("materials: past the set = fallback", "past the list " + std::to_string(pastList) + ", kept +-"
+			+ std::to_string(keptError) + ", fallback +-" + std::to_string(fallbackError), setOk);
+		return sumOk && singleOk && patchOk && blendOk && setOk;
 	}
 
 	//Water and landmasses of the default world, sampled as the Terrain tab does; the defaults are calibrated to about 60% water

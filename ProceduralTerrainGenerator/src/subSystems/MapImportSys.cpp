@@ -34,7 +34,7 @@ bool MapImportSys::Initialize(AppServices& _services)
 	if (!brushes.Initialize()) {
 		return false;
 	}
-	biomes.Initialize(services->Generator(), services->MaterialNames(), services->Vegetation());
+	biomes.Initialize(services->Generator(), services->Materials(), services->Vegetation());
 	vegetation.SetModels(services->Vegetation());
 	terrainMaterials = services->Materials();
 	std::cout << "[LOG] MapImportSys initialized\n";

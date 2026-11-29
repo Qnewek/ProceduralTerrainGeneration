@@ -111,6 +111,8 @@ ProceduralTerrainGenerator/
       Sculpt.*                   pędzle (podnieś, obniż, wygładź, spłaszcz, szum) na CPU = wzorzec `sculpt_compute.shader`, zanik, rzut kursora na teksel mapy (głębia → teksel)
       CameraMath.*               matematyka kamery edytora: rozglądanie, orbita wokół punktu (punkt zostaje w tym samym miejscu widoku), przesuwanie, jednostki na piksel
       GenerationJob.h            jedno zadanie generacji w tle (std::async + TryTake)
+      MaterialSets.*             zestawy materiałów terenu (domyślny + sets/<id>/set.json), materiał zastępczy dla numerów spoza listy (`Resolve`),
+                                 przeskalowanie map do rozmiaru warstwy (`ResampleImage`) — bez GL, pod testy
       ModelSets.*                zestawy modeli roślinności (domyślny + sets/<id>/set.json), modele zastępcze (aliasy nazw), ścieżki źródeł/cache/eksportu,
                                  plik wybranych zestawów settings/assets.json — bez GL, pod testy
       LandStats.*                udział wody i masy lądu (flood fill) z rzadkiej próbki świata (GpuHeightGenerator::SampleTerrain); „Land statistics” w zakładce Terrain i sekcja land: w --gpu-check
@@ -333,6 +335,15 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
 - Teksturowanie (tryb TEXTURED): tekstury materiałów nie są w gicie — `python tools/fetch_textures.py` pobiera je do `res/textures/terrain/` (lista i id = kolejność
   w `res/textures/terrain_materials.json`). Limit 16 = `TerrainMaterials::maxMaterials` = `biome::maxMaterials` = `MAX_MATERIALS` w GLSL — zmiana wymaga wszystkich trzech.
   Brak tekstur nie jest błędem: warstwa tablicy dostaje `fallbackColor`. Biomy i presety zapisują id materiałów, nie nazwy, więc zmiana kolejności w JSON zmienia materiały biomów.
+  Zestawy materiałów (`MaterialSets.*`, `ptg_config`, testy): domyślny = `terrain_materials.json` (+ opcjonalny `terrain_materials.user.json`) z mapami w `terrain/`,
+  inne = `res/textures/sets/<id>/set.json` z folderami map w `sets/<id>/<asset>/` (poza gitem); każdy zestaw ma własną listę (≤ 16), `fallback` (nazwa, domyślnie
+  „Grass”) i opcjonalne `resolution`. Mapy `albedo|height|normal|roughness|ao` w `.jpg`/`.jpeg`/`.png` (`MapFile`), każda przeskalowana do rozmiaru warstwy
+  (`ResampleImage`: średnia obszaru przy zmniejszaniu, dwuliniowo z zawinięciem przy powiększaniu; rozmiar = `resolution` albo albedo pierwszego materiału).
+  Numer materiału spoza listy aktywnego zestawu = `fallback` — przemapowany przy wysyłaniu tabeli biomów i dna rzek na GPU (`GpuHeightGenerator::SetMaterials`
+  → `materialsets::Resolve`, ustawia `AppServices`), więc splat ma tylko numery aktywnej listy i jego odbiorcy (FS terenu, trawa, eksport) się nie zmieniają;
+  `ptg_gpu_check` (`materials: past the set = fallback`). Przełączanie (combo „Texture set” w zakładce Materials, wybór w `settings/assets.json`):
+  `TerrainMaterials::SwitchSet` czyta zestaw i dekoduje go w tle, `Update` (z `AppServices::Update`, co klatkę przed trybami) wgrywa nowe tablice i podbija
+  `ListVersion` — tryby odświeżają wtedy nazwy materiałów i raz przeliczają biomy (TerrainGen `RequestBiomes`, Imported map `biomesStale`).
   Każdy biom ma do 4 warstw `biome::MaterialLayer`. Mapę udziałów materiałów (splat, RGBA8 × 4 warstwy) pisze `biome_compute.shader` razem z biomami; mieszanka i plamy to
   `biome::MixMaterials` (CPU, testy) = sumy w pętli `biome_compute.shader` + `finishMaterials` w `common/biomes.glsl` — jak reguły biomów, zmiana w obu. Bez biomów splat mapy nie ma (`useSplat = false`)
   i cały teren ma materiał wybrany w „Terrain materials”.

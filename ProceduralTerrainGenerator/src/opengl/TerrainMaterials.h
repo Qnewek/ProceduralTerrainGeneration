@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,25 +11,16 @@
 
 #include "EngineExport.h"
 #include "GpuBindings.h"
-
-//One surface material of the terrain, as listed in res/textures/terrain_materials.json
-struct TerrainMaterial {
-	std::string name;
-	std::string asset;			//folder in res/textures/terrain/
-	float tileSize = 4.0f;		//world units covered by one repeat of the texture
-	glm::vec3 fallbackColor = glm::vec3(0.5f);
-	int cliffMaterial = -1;		//material that replaces this one on steep slopes; the material itself if none is given
-	bool loaded = false;		//false if the textures were missing and the layer holds fallbackColor
-	float grass = 0.0f;			//blades of grass on it, as a share of the grass density (GrassLayer); 0 = none
-	glm::vec3 grassColor = glm::vec3(0.5f);	//fallbackColor unless given
-};
+#include "MaterialSets.h"
 
 //Textures of all terrain materials as two texture arrays (one layer per material) and their parameters in a uniform block:
 //	unit albedoUnit: RGB = albedo, A = height (for height-based blending)
 //	unit detailUnit: RG = normal XY (OpenGL convention, Z rebuilt in the shader), B = roughness, A = ambient occlusion
 //	uniform block binding blockBinding: common/materials.glsl
 //The arrays and the block are bound once per frame by Bind, so every terrain shader (TerrainView, ChunkWorld) sees them.
-//The textures are not in git (tools/fetch_textures.py); a material without them keeps a flat layer of its fallback color.
+//The materials are those of the active material set (materialsets); every map is resampled to the layer size of the set.
+//The textures of the default set are not in git (tools/fetch_textures.py); a material without them keeps a flat layer of its fallback color.
+//SwitchSet decodes another set on a worker and Update installs it: the list is replaced and ListVersion grows.
 class TerrainMaterials
 {
 public:
@@ -35,11 +29,26 @@ public:
 	TerrainMaterials(const TerrainMaterials&) = delete;
 	TerrainMaterials& operator=(const TerrainMaterials&) = delete;
 
-	//Reads the material list and loads the textures (decoded in parallel); missing textures are not an error
-	//@param manifestPath - res/textures/terrain_materials.json
-	//@param textureDir - folder with one subfolder per material asset
-	//@return false only if the list cannot be read or is empty
-	bool Initialize(const std::string& manifestPath, const std::string& textureDir);
+	//Reads a material set and loads its textures (decoded in parallel, waits for them); missing textures are not an error.
+	//A set that cannot be read falls back to the default set
+	//@param texturesDir - res/textures (terrain_materials.json, terrain/, sets/)
+	//@return false only if no list can be read
+	bool Initialize(const std::string& texturesDir, const std::string& setId = materialsets::defaultId);
+	//Reads another set now and decodes its textures on a worker; Update installs them. Choosing the set active or being loaded does nothing
+	//@return false and error if the set cannot be read (the active set stays)
+	bool SwitchSet(const std::string& setId, std::string& error);
+	//GL thread, every frame: installs a set that finished decoding
+	void Update();
+	const std::string& ActiveSet() const { return activeSet; }
+	//Set being decoded; empty if none
+	const std::string& PendingSet() const { return pendingSet; }
+	//Sets in res/textures (materialsets::ListSets), read when called
+	std::vector<std::string> SetIds() const;
+	//Grows with every installed list: material names and the mapping of material numbers (GpuHeightGenerator::SetMaterials) are out of date
+	uint64_t ListVersion() const { return listVersion; }
+	//Material drawn for numbers past the list
+	int Fallback() const { return fallback; }
+	std::vector<std::string> Names() const;
 
 	//Binds the arrays to albedoUnit / detailUnit and the parameters to blockBinding, uploading them if they changed
 	void Bind();
@@ -81,11 +90,28 @@ private:
 	static_assert(sizeof(Block) == 336, "TerrainMaterials::Block must match std140 layout size");
 
 	void UploadBlock();
+	//A set with its textures decoded and packed (no OpenGL), ready to Install
+	struct Loaded;
+	static std::shared_ptr<Loaded> Load(materialsets::Set set);
+	//GL thread: new arrays from the decoded set, the old ones deleted, the list replaced
+	void Install(Loaded& loaded);
 
 	std::vector<TerrainMaterial> materials;
-	std::string textureFolder;		//Initialize textureDir
+	std::string texturesRoot;		//Initialize texturesDir
+	std::string textureFolder;		//folder of the material folders of the active set
+	std::string activeSet;
+	int fallback = 0;
+	uint64_t listVersion = 0;
 	GLuint albedoArray = 0, detailArray = 0, blockBuffer = 0;
 	int layerSize = 0;
+	//Sets being decoded: only the job of the last request (wanted) is installed, older ones are dropped when they finish
+	struct Job {
+		uint64_t ticket = 0;
+		std::future<std::shared_ptr<Loaded>> result;
+	};
+	std::vector<Job> jobs;
+	uint64_t nextTicket = 0, wanted = 0;
+	std::string pendingSet;
 
 	//Display parameters, edited by RenderPanels::MaterialSettings (a change sets blockOutdated)
 	int previewMaterial = 0;		//material drawn everywhere in the TEXTURED mode, until biomes choose materials

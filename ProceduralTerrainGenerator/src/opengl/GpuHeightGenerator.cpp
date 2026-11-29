@@ -12,6 +12,7 @@
 #include <string>
 
 #include "GpuBindings.h"
+#include "MaterialSets.h"
 #include "NestedSpline.h"
 #include "Permutation.h"
 #include "SplineSampling.h"
@@ -199,7 +200,8 @@ namespace {
 	//Sets the uniforms of common/rivers.glsl and binds the river maps; the shader must be bound. Always called, since the program
 	//keeps uniforms between dispatches
 	//@param rivers - nullptr = no rivers
-	void SetRiverUniforms(Shader& shader, const RiverInput* rivers, float waterHeight)
+	//@param materialCount, fallbackMaterial - GpuHeightGenerator::SetMaterials (the bed material past the list is drawn as the fallback)
+	void SetRiverUniforms(Shader& shader, const RiverInput* rivers, float waterHeight, int materialCount, int fallbackMaterial)
 	{
 		int method = RIVERS_NONE;
 		if (rivers && rivers->config.method == rivers::Method::NOISE) {
@@ -216,7 +218,7 @@ namespace {
 		shader.SetUniform1f("waterHeight", waterHeight);
 		shader.SetUniform3fv("riverShape", glm::vec3(c.bankWidth, c.bankSlope, c.depthPerWidth));
 		shader.SetUniform2f("riverClimate", c.humidity, c.humidityRange);
-		shader.SetUniform1i("riverBedMaterial", std::clamp(c.bedMaterial, -1, biome::maxMaterials - 1));
+		shader.SetUniform1i("riverBedMaterial", materialsets::Resolve(c.bedMaterial, materialCount, fallbackMaterial));
 		if (method == RIVERS_REGION) {
 			const RiverMap& map = *rivers->map;
 			shader.SetUniform4f("riverRegion", map.Origin().x, map.Origin().y, map.CellSize(), c.borderFade);
@@ -328,7 +330,7 @@ void GpuHeightGenerator::UploadBiomeTable(const BiomeConfig& biomes)
 			layerSum += layer.weight;
 		}
 		for (int l = 0; l < biome::materialLayers; l++) {
-			e.materials[l] = std::clamp(b.materials[l].material, 0, biome::maxMaterials - 1);
+			e.materials[l] = materialsets::Resolve(std::max(0, b.materials[l].material), materialCount, fallbackMaterial);
 			e.materialWeights[l] = layerSum > 0.0f ? b.materials[l].weight / layerSum : 0.0f;
 		}
 	}
@@ -353,7 +355,7 @@ void GpuHeightGenerator::RunHeightShader(int mode, bool modify, const MapArea& a
 	shader.Bind();
 	shader.SetUniform1i("mode", mode);
 	shader.SetUniform1i("modifyTerrain", modify ? 1 : 0);
-	SetRiverUniforms(shader, mode == MODE_NOISE ? nullptr : rivers, waterHeight);
+	SetRiverUniforms(shader, mode == MODE_NOISE ? nullptr : rivers, waterHeight, materialCount, fallbackMaterial);
 	SetMapUniforms(shader, area, target);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::worldInput, worldInput);
 	if (modify) {
@@ -576,7 +578,7 @@ void GpuHeightGenerator::RunBiomeShader(const BiomeConfig& biomes, const Terrain
 	Shader& shader = *biomeShader;
 	shader.Bind();
 	SetWorldUniforms(shader, mode, terrain, biomes);
-	SetRiverUniforms(shader, rivers, terrain.WaterHeight());
+	SetRiverUniforms(shader, rivers, terrain.WaterHeight(), materialCount, fallbackMaterial);
 	shader.SetUniform1f("blendWidth", biomes.blendWidth);
 	SetMapUniforms(shader, area, colors);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding::ssbo::worldInput, worldInput);

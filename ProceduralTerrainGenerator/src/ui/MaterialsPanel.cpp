@@ -5,7 +5,46 @@
 
 #include "imgui.h"
 
+#include "ModelSets.h"
 #include "TerrainMaterials.h"
+
+namespace
+{
+	//Choice of the material set; the choice is kept in modelsets::settingsFile for the next start
+	void TextureSetCombo(TerrainMaterials& m)
+	{
+		static std::string error;
+		if (ImGui::BeginCombo("Texture set", m.ActiveSet().c_str())) {
+			//Read while open: a set copied into res/textures/sets/ shows up without a restart
+			for (const std::string& id : m.SetIds()) {
+				const bool active = id == m.ActiveSet();
+				if (ImGui::Selectable(id.c_str(), active) && !active) {
+					error.clear();
+					if (m.SwitchSet(id, error)) {
+						modelsets::Settings settings = modelsets::ReadSettings(modelsets::settingsFile);
+						settings.textureSet = id;
+						if (!modelsets::WriteSettings(modelsets::settingsFile, settings, error)) {
+							error = "The set is used, but not kept for the next start: " + error;
+						}
+					}
+				}
+				if (active) {
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("Biomes keep material numbers: a number the set lacks draws its fallback material");
+		if (!m.PendingSet().empty()) {
+			ImGui::TextDisabled("Loading %s...", m.PendingSet().c_str());
+		}
+		if (!error.empty()) {
+			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+			ImGui::TextWrapped("%s", error.c_str());
+			ImGui::PopStyleColor();
+		}
+	}
+}
 
 void RenderPanels::MaterialSettings(TerrainMaterials& m)
 {
@@ -14,11 +53,17 @@ void RenderPanels::MaterialSettings(TerrainMaterials& m)
 		ImGui::TextWrapped("The material list (res/textures/terrain_materials.json) could not be read.");
 		return;
 	}
+	TextureSetCombo(m);
 	const int loadedCount = static_cast<int>(std::count_if(materials.begin(), materials.end(), [](const TerrainMaterial& t) { return t.loaded; }));
 	ImGui::Text("Textures: %d of %d materials, %d px", loadedCount, static_cast<int>(materials.size()), m.layerSize);
-	if (loadedCount < static_cast<int>(materials.size())) {
+	if (loadedCount < static_cast<int>(materials.size()) && m.ActiveSet() == materialsets::defaultId) {
 		ImGui::TextWrapped("Missing textures show as flat colors. Download them with: python tools/fetch_textures.py");
 	}
+	else if (loadedCount < static_cast<int>(materials.size())) {
+		ImGui::TextWrapped("Missing textures show as flat colors: each material needs albedo.jpg (or .png) in res/textures/sets/%s/<asset>/",
+			m.ActiveSet().c_str());
+	}
+	ImGui::Text("Fallback for numbers past the list: %s", materials[std::clamp(m.Fallback(), 0, static_cast<int>(materials.size()) - 1)].name.c_str());
 	ImGui::TextWrapped("Shown in the TEXTURED display mode. With biomes each biome chooses its materials (biome table); "
 		"without them the whole terrain has the material below.");
 

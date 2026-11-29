@@ -46,7 +46,7 @@ public:
 		float deltaTime = 0.0f;
 	};
 
-	void Initialize(GpuHeightGenerator* _generator, std::vector<std::string> _materialNames, const VegetationModels* models);
+	void Initialize(GpuHeightGenerator* _generator, const TerrainMaterials* _materials, const VegetationModels* models);
 	void SetVegetationModels(const VegetationModels* models);
 
 	void OnNewMap();
@@ -147,6 +147,8 @@ private:
 	BiomeEditor editor;
 	const VegetationModels* vegetationModels = nullptr;	//shared (AppServices)
 	uint64_t plantModelsListVersion = 0;	//VegetationModels::ListVersion the editor lists the models of
+	const TerrainMaterials* terrainMaterialList = nullptr;	//shared (AppServices)
+	uint64_t materialsListVersion = 0;	//TerrainMaterials::ListVersion of materialNames
 	std::vector<std::string> materialNames;	//in the order of their ids, for the export of the splat map
 	GpuHeightGenerator* generator = nullptr;	//shared (AppServices)
 	std::unique_ptr<TextureClass> climateTexture;	//GL_RG16F, the last climate computed

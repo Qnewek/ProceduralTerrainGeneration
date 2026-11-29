@@ -22,10 +22,12 @@ namespace {
 	}
 }
 
-void MapBiomesPipeline::Initialize(GpuHeightGenerator* _generator, std::vector<std::string> _materialNames, const VegetationModels* models)
+void MapBiomesPipeline::Initialize(GpuHeightGenerator* _generator, const TerrainMaterials* _materials, const VegetationModels* models)
 {
 	generator = _generator;
-	materialNames = std::move(_materialNames);
+	terrainMaterialList = _materials;
+	materialNames = _materials ? _materials->Names() : std::vector<std::string>{};
+	materialsListVersion = _materials ? _materials->ListVersion() : 0;
 	//Terrain modifiers change generated terrain only
 	editor.ShowTerrainModifiers(false);
 	editor.SetMaterialNames(materialNames);
@@ -207,6 +209,13 @@ bool MapBiomesPipeline::Update(uint64_t mapVersion, const HeightField& map, cons
 	float metresPerUnit, std::optional<float> seaLevelMetres, const std::optional<geo::GeoReference>& georeference,
 	bool sculptStrokeActive, TerrainView& view)
 {
+	//Another material set (Materials tab): its names, and the biome pass again, since the generator maps the material numbers to the new list
+	if (terrainMaterialList && terrainMaterialList->ListVersion() != materialsListVersion) {
+		materialsListVersion = terrainMaterialList->ListVersion();
+		materialNames = terrainMaterialList->Names();
+		editor.SetMaterialNames(materialNames);
+		biomesStale = true;
+	}
 	UpdateLandCover(map, georeference);
 	if (std::optional<ClimateResult> result = climateJob.TryTake()) {
 		if (!result->error.empty()) {
