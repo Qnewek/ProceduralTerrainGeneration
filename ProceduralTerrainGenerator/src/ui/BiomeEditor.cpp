@@ -8,23 +8,9 @@
 #include "implot.h"
 #include "glm/gtc/type_ptr.hpp"
 
-namespace {
-	//InputText on a std::string, growing it as the text grows (as imgui_stdlib does)
-	int ResizeString(ImGuiInputTextCallbackData* data)
-	{
-		if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-			std::string* text = static_cast<std::string*>(data->UserData);
-			text->resize(static_cast<size_t>(data->BufTextLen));
-			data->Buf = text->data();
-		}
-		return 0;
-	}
+#include "utilities.h"
 
-	bool InputString(const char* label, std::string& text)
-	{
-		return ImGui::InputText(label, text.data(), text.capacity() + 1, ImGuiInputTextFlags_CallbackResize, ResizeString, &text);
-	}
-}
+using utilities::InputString;
 
 void BiomeEditor::Reset()
 {

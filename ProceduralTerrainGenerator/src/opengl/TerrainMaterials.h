@@ -37,6 +37,10 @@ public:
 	//Reads another set now and decodes its textures on a worker; Update installs them. Choosing the set active or being loaded does nothing
 	//@return false and error if the set cannot be read (the active set stays)
 	bool SwitchSet(const std::string& setId, std::string& error);
+	//Reads the active set again (a material was added to it) and decodes it like SwitchSet
+	bool ReloadSet(std::string& error);
+	//res/textures as given to Initialize
+	const std::string& TexturesDir() const { return texturesRoot; }
 	//GL thread, every frame: installs a set that finished decoding
 	void Update();
 	const std::string& ActiveSet() const { return activeSet; }
@@ -93,6 +97,8 @@ private:
 	//A set with its textures decoded and packed (no OpenGL), ready to Install
 	struct Loaded;
 	static std::shared_ptr<Loaded> Load(materialsets::Set set);
+	//Reads a set now and starts decoding it, the active one too (SwitchSet, ReloadSet)
+	bool StartLoad(const std::string& setId, std::string& error);
 	//GL thread: new arrays from the decoded set, the old ones deleted, the list replaced
 	void Install(Loaded& loaded);
 

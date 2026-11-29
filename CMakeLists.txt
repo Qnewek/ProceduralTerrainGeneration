@@ -126,6 +126,7 @@ add_library(ptg_mesh STATIC
 	${PTG_SRC}/terrainGeneration/MeshFile.cpp
 	${PTG_SRC}/terrainGeneration/TerrainMesh.cpp
 	${PTG_SRC}/terrainGeneration/VegetationMesh.cpp
+	${PTG_SRC}/terrainGeneration/AssetImport.cpp
 )
 target_include_directories(ptg_mesh SYSTEM PRIVATE ${CGLTF_INCLUDE_DIRS})
 target_link_libraries(ptg_mesh PUBLIC ptg_config PRIVATE ptg_vendor nlohmann_json::nlohmann_json meshoptimizer::meshoptimizer)
@@ -223,6 +224,7 @@ if(PTG_BUILD_APP)
 		${PTG_SRC}/subSystems/TerrainGenApp.cpp
 		${PTG_SRC}/subSystems/TerrainGenerationSys.cpp
 		${PTG_SRC}/telemetry/FrameMetrics.cpp
+		${PTG_SRC}/ui/AssetImportPanel.cpp
 		${PTG_SRC}/ui/BiomeEditor.cpp
 		${PTG_SRC}/ui/BiomeSettingsPanel.cpp
 		${PTG_SRC}/ui/EditorCamera.cpp
@@ -258,7 +260,7 @@ if(PTG_BUILD_APP)
 		lodepng
 	)
 	if(WIN32)
-		target_link_libraries(ProceduralTerrainGenerator PRIVATE comdlg32)
+		target_link_libraries(ProceduralTerrainGenerator PRIVATE comdlg32 ole32 shell32 uuid)
 	endif()
 	ptg_own_target(ProceduralTerrainGenerator ${PTG_CORE_PCH} <nlohmann/json.hpp> <imgui.h>)
 
@@ -317,6 +319,7 @@ add_executable(ptg_tests
 	${PTG_DIR}/tests/MeshFileTests.cpp
 	${PTG_DIR}/tests/ModelSetsTests.cpp
 	${PTG_DIR}/tests/MaterialSetsTests.cpp
+	${PTG_DIR}/tests/AssetImportTests.cpp
 	${PTG_DIR}/tests/NestedSplineTests.cpp
 	${PTG_DIR}/tests/PermutationTests.cpp
 	${PTG_DIR}/tests/PlacedPlantsTests.cpp

@@ -241,6 +241,27 @@ bool VegetationModels::SwitchSet(const std::string& setId, std::string& error)
 	if (setId == activeSet) {
 		return true;
 	}
+	return ReplaceList(setId, error);
+}
+
+bool VegetationModels::ReloadSet(std::string& error)
+{
+	return ReplaceList(activeSet, error);
+}
+
+void VegetationModels::SelectPreview(const std::string& name)
+{
+	for (size_t i = 0; i < models.size(); i++) {
+		if (models[i].name == name && preview) {
+			preview->selected = static_cast<int>(i);
+			preview->variant = 0;
+			preview->lod = 0;
+		}
+	}
+}
+
+bool VegetationModels::ReplaceList(const std::string& setId, std::string& error)
+{
 	modelsets::Set set;
 	if (!modelsets::ReadSet(resourceDir, setId, set, error)) {
 		std::cout << "[ERROR] VegetationModels: " << error << std::endl;

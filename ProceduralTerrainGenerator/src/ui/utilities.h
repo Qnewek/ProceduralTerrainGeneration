@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "glm/glm.hpp"
@@ -25,4 +26,6 @@ namespace utilities
 	bool ImGuiButtonWrapper(const char* label, bool disabled);
 	//Combo of the coordinate systems a map can be placed in (geo::ChoosableSystems); @return true if the choice changed
 	bool SystemComboImGui(const char* label, int& epsg);
+	//InputText on a std::string, growing it as the text grows (as imgui_stdlib does)
+	bool InputString(const char* label, std::string& text);
 }

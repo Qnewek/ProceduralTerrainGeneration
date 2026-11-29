@@ -115,6 +115,8 @@ ProceduralTerrainGenerator/
                                  przeskalowanie map do rozmiaru warstwy (`ResampleImage`) — bez GL, pod testy
       ModelSets.*                zestawy modeli roślinności (domyślny + sets/<id>/set.json), modele zastępcze (aliasy nazw), ścieżki źródeł/cache/eksportu,
                                  plik wybranych zestawów settings/assets.json — bez GL, pod testy
+      AssetImport.*              dodawanie modeli i materiałów do zestawów (`ptg_mesh`, cgltf, testy): kopia glTF z plikami, do których się odwołuje,
+                                 rozpoznanie map po nazwach (ambientCG / Poly Haven), kopie map jako albedo/normal/…, dopisanie do listy zestawu, nowy zestaw z folderu
       LandStats.*                udział wody i masy lądu (flood fill) z rzadkiej próbki świata (GpuHeightGenerator::SampleTerrain); „Land statistics” w zakładce Terrain i sekcja land: w --gpu-check
       Hydrology.*                sieć rzek regionu (metoda REGION): priority-flood, spływ D8, akumulacja, jeziora, biegi rzek → siatki dla RiverMap;
                                  `ComputeOnMap` = sieć całej mapy w metrach (Imported map)
@@ -140,11 +142,13 @@ ProceduralTerrainGenerator/
       LightSource.*              słońce: światło kierunkowe (azymut, pora dnia = wysokość, cykl dnia), ambient, mgła (zamglenie wysokościowe + zanikanie na granicy)
     platform/                    warstwa platformowa (`ptg_platform` + dialogi okienkowe aplikacji)
       ResourceDir.*, PathUtf8.h  szukanie `res/` obok exe / roboczego / `PTG_RESOURCE_DIR`; konwersje UTF-8 dla `std::filesystem::path`
-      FileDialog.*               systemowe okna otwierania i zapisu pliku (tylko Windows, comdlg32); przy porcie na Linuksa do zastąpienia
+      FileDialog.*               systemowe okna otwierania i zapisu pliku oraz wyboru folderu (tylko Windows, comdlg32 + IFileOpenDialog); przy porcie na Linuksa do zastąpienia
     telemetry/                   pomiary wydajności (`FrameMetrics.*`, `RollingStats.h`, `FlightRecord.h`)
     tools/                       osobne programy narzędziowe GPU (`ptg_gpu_check`: `GpuCheckMain.cpp`, `GpuHeightCheck.*`; `ptg_veg_tools`: `VegetationToolsMain.cpp`, `VegetationCheck.*`, `VegetationBench.cpp`)
     ui/                          panele Dear ImGui / ImPlot i projekcja 2D/3D
       RenderPanels.*, MaterialsPanel.cpp, VegetationModelsPanel.cpp   sekcje ImGui dla klas `opengl/` i `scene/`
+      AssetImportPanel.*         sekcje „Add models” (zakładka Vegetation) i „Add materials” (Materials): formularz pojedynczego pliku, okna „New model set” /
+                                 „New texture set” z folderu; kopiowanie w tle (`GenerationJob`), potem `ReloadSet` aktywnego zestawu albo `SwitchSet` na nowy
       EditorCamera.*             sterowanie myszą jak w edytorach (prawy, Alt + lewy, środkowy, kółko)
       PresetPanel.*, PlacesPanel.*, PackPicker.*, WorldPresetsSection.h   sekcje zakładki Presets i pozycja mapy częściowej
       ErosionPanel.*, RiverSettingsPanel.*, SplineEditorPanel.*, NestedSplineEditor.*   panele ustawień i edytory splajnów
@@ -344,6 +348,11 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   `ptg_gpu_check` (`materials: past the set = fallback`). Przełączanie (combo „Texture set” w zakładce Materials, wybór w `settings/assets.json`):
   `TerrainMaterials::SwitchSet` czyta zestaw i dekoduje go w tle, `Update` (z `AppServices::Update`, co klatkę przed trybami) wgrywa nowe tablice i podbija
   `ListVersion` — tryby odświeżają wtedy nazwy materiałów i raz przeliczają biomy (TerrainGen `RequestBiomes`, Imported map `biomesStale`).
+  Dodawanie z UI (`AssetImport.*` + `AssetImportPanel.*`): materiał = wybrane albedo, reszta map z tego samego folderu o tym samym rdzeniu nazwy (`MapsFor`:
+  bez słów map, rozmiaru `2k` i formatu; mapa normalnych GL wygrywa z DX, sama DX = ostrzeżenie), kopie jako `albedo|normal|roughness|ao|height.<ext>`
+  w `<folder zestawu>/<asset>/`, `fallbackColor` = `grassColor` = średni kolor albedo, `grass` = 0. Wpis trafia do `terrain_materials.user.json` (zestaw
+  domyślny — plik z repo się nie zmienia; ta sama nazwa podmienia materiał bazowy) albo `sets/<id>/set.json`; limit 16 liczony z całej listy, potem
+  `TerrainMaterials::ReloadSet`. Nowy zestaw z folderu: podfoldery (i sam folder) z albedo = wiersze, `WriteMaterialSet` (przy błędzie folder zestawu usunięty).
   Każdy biom ma do 4 warstw `biome::MaterialLayer`. Mapę udziałów materiałów (splat, RGBA8 × 4 warstwy) pisze `biome_compute.shader` razem z biomami; mieszanka i plamy to
   `biome::MixMaterials` (CPU, testy) = sumy w pętli `biome_compute.shader` + `finishMaterials` w `common/biomes.glsl` — jak reguły biomów, zmiana w obu. Bez biomów splat mapy nie ma (`useSplat = false`)
   i cały teren ma materiał wybrany w „Terrain materials”.
@@ -359,6 +368,10 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   w `AppServices`): `VegetationModels::SwitchSet` zwalnia modele i kolejkuje nowe (zadania wątków niosą kopie ścieżek, wyniki starej listy odrzucane), podbija
   `ListVersion` — `VegetationLayer::DropOldList` kasuje wtedy wszystkie instancje (zestaw „extra” pamięta wersję listy, z którą powstał), a tryby przesadzają rośliny
   i odświeżają nazwy w edytorach biomów. Cache i plik eksportu zestawu innego niż domyślny: `cache/<id>/<asset>.mesh`, `vegetation/<id>_<asset>.glb`.
+  Dodawanie z UI (`AssetImport.*` + `AssetImportPanel.*`): `.glb` kopiowany sam, `.gltf` z buforami i obrazami z URI (dekodowane `%20`, podfoldery zachowane,
+  `..` i ścieżki bezwzględne odrzucane; przy błędzie folder modelu usunięty) do `<folder zestawu>/models/<asset>/<asset>.<ext>`; wpis do
+  `vegetation_models.user.json` (zestaw domyślny) albo `sets/<id>/set.json`, potem `VegetationModels::ReloadSet` + `SelectPreview`. Nowy zestaw z folderu:
+  `.gltf`/`.glb` z folderu i podfolderów = wiersze (nazwa, rodzaj, skala), zastępca na rodzaj, `lodTriangles` jak w zestawie domyślnym (`WriteModelSet`).
   `vegetation::LoadOrBuild` = jedyna droga cache albo glTF → LOD-y (aplikacja i eksport). Obrazy osadzone w glTF/GLB (data URI, bufferView) są wypakowywane
   raz do `<folder modelu>/ptg_textures/`. `Material::baseColor` (`baseColorFactor`) mnoży albedo w shaderze (uniform `baseColor`); materiał bez tekstury = biel × kolor.
   Prymityw bez `TEXCOORD_0` dostaje UV cylindryczne (`CylinderUvs`; stałe UV = rama tangentów z pochodnych NaN = czarny). Wariant ma `sinkPerSlope`

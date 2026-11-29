@@ -280,6 +280,16 @@ bool TerrainMaterials::SwitchSet(const std::string& setId, std::string& error)
 		pendingSet.clear();
 		return true;
 	}
+	return StartLoad(setId, error);
+}
+
+bool TerrainMaterials::ReloadSet(std::string& error)
+{
+	return StartLoad(activeSet, error);
+}
+
+bool TerrainMaterials::StartLoad(const std::string& setId, std::string& error)
+{
 	materialsets::Set set;
 	if (!materialsets::ReadSet(texturesRoot, setId, set, error)) {
 		std::cout << "[ERROR] TerrainMaterials: " << error << std::endl;

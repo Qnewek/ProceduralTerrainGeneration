@@ -90,7 +90,13 @@ public:
 	//Replaces the list by the models of another set (GL thread): the models of the old list are released and the new ones load
 	//@return true if the set is active (also when it already was); false if it cannot be read (the active set stays)
 	bool SwitchSet(const std::string& setId, std::string& error);
+	//Reads the active set again (a model was added to it) and replaces the list like SwitchSet
+	bool ReloadSet(std::string& error);
 	const std::string& ActiveSet() const { return activeSet; }
+	//res/vegetation as given to Initialize
+	const std::string& ResourceDir() const { return resourceDir; }
+	//Shows the model of that name in the preview of the Vegetation tab; nothing if the list has none
+	void SelectPreview(const std::string& name);
 	//Sets in res/vegetation (modelsets::ListSets), read when called
 	std::vector<std::string> SetIds() const;
 	//Grows with every new list (Initialize, SwitchSet): model indices of an older list are invalid
@@ -203,6 +209,8 @@ private:
 	void Install(size_t index, Loaded& loaded);
 	//Fills the list from a set (stand-ins, paths), grows listVersion and queues the loading of every model
 	void BuildList(const modelsets::Set& set);
+	//Reads a set and replaces the list by it, the active one too (SwitchSet, ReloadSet)
+	bool ReplaceList(const std::string& setId, std::string& error);
 	//Deletes the GL objects of every model and the impostors being baked
 	void ReleaseModels();
 	//Queues progressive impostor baking for an installed tree (completed across frames by StepImpostorBaking)
