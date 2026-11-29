@@ -182,15 +182,21 @@ namespace placedplants {
 		if (width < 1 || height < 1 || !(metresPerTexel > 0.0f)) {
 			return placed;
 		}
-		//Model of each palette slot; -1 = not in the list or not loaded
+		//Model of each palette slot: a model of that name, else the first standing in for it; -1 = none or not loaded
 		std::vector<int> modelOf(layer.palette.size(), -1);
 		for (size_t s = 0; s < layer.palette.size(); s++) {
-			for (size_t m = 0; m < models.size(); m++) {
-				if (models[m].name == layer.palette[s] && models[m].variants > 0) {
-					modelOf[s] = static_cast<int>(m);
-					break;
+			for (size_t m = 0; m < models.size() && modelOf[s] < 0; m++) {
+				if (models[m].name == layer.palette[s]) {
+					modelOf[s] = models[m].variants > 0 ? static_cast<int>(m) : -2;
 				}
 			}
+			for (size_t m = 0; m < models.size() && modelOf[s] == -1; m++) {
+				const std::vector<std::string>& aliases = models[m].aliases;
+				if (std::find(aliases.begin(), aliases.end(), layer.palette[s]) != aliases.end()) {
+					modelOf[s] = models[m].variants > 0 ? static_cast<int>(m) : -2;
+				}
+			}
+			modelOf[s] = std::max(modelOf[s], -1);
 		}
 		const glm::vec2 extent = glm::vec2(width - 1, height - 1) * metresPerTexel;
 		placed.reserve(layer.plants.size());

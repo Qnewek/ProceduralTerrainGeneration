@@ -222,6 +222,7 @@ TEST_CASE("BuildLods: fewer triangles per level, foliage share, ranges inside th
 {
 	std::vector<Material> materials{ Material{ "trunk" }, Material{ "leaves" } };
 	materials[1].foliage = true;
+	materials[0].baseColor = glm::vec4(0.25f, 0.5f, 0.75f, 0.5f);
 	SourceModel model;
 	SourcePart trunk = Grid(40);	//3200 triangles
 	SourcePart cards = Cards(400);	//800 triangles
@@ -267,6 +268,8 @@ TEST_CASE("BuildLods: fewer triangles per level, foliage share, ranges inside th
 	CHECK(loaded.variants[1].boundsMax == mesh.variants[1].boundsMax);
 	CHECK(loaded.materials[1].name == "leaves");
 	CHECK(loaded.materials[1].foliage);
+	CHECK(loaded.materials[0].baseColor == glm::vec4(0.25f, 0.5f, 0.75f, 0.5f));
+	CHECK(loaded.materials[1].baseColor == glm::vec4(1.0f));
 	CHECK(loaded.variants[0].sourceTriangles == 4000);
 	CHECK(tree.sinkPerSlope == doctest::Approx(SinkPerSlope(model)));
 	CHECK(tree.sinkPerSlope > 0.0f);
@@ -532,4 +535,208 @@ TEST_CASE("LoadGltf drops out-of-range indices, handles singular transforms and 
 		CHECK(std::isfinite(v.normal.z));
 	}
 	std::filesystem::remove_all(folder);
+}
+
+namespace {
+	//Fresh folder for a model: <temp>/ptg_vegetation_<name>/<asset>/
+	std::filesystem::path ModelFolder(const char* name, const char* asset)
+	{
+		const std::filesystem::path root = std::filesystem::temp_directory_path() / ("ptg_vegetation_" + std::string(name));
+		std::filesystem::remove_all(root);
+		std::filesystem::create_directories(root / asset);
+		return root / asset;
+	}
+
+	//PNG of 1 x 1 pixel
+	std::vector<unsigned char> TinyPng()
+	{
+		const std::vector<unsigned char> pixel = { 10, 200, 30, 255 };
+		std::vector<unsigned char> png;
+		lodepng::encode(png, pixel, 1, 1);
+		return png;
+	}
+
+	//glTF of one triangle with a material given as JSON (its texture, if any, is image 0 given as JSON)
+	std::string TexturedGltf(const std::string& material, const std::string& images)
+	{
+		const float positions[9] = { 0, 0, 0, 0, 0, 1, 1, 0, 0 };
+		return std::string(R"({
+		"asset": { "version": "2.0" },
+		"buffers": [ { "byteLength": 36, "uri": "data:application/octet-stream;base64,)") + Base64(positions, sizeof(positions)) + R"(" } ],
+		"bufferViews": [ { "buffer": 0, "byteLength": 36 } ],
+		"accessors": [ { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 0, 1] } ],
+		"images": )" + images + R"(,
+		"textures": )" + (images == "[]" ? std::string("[]") : std::string(R"([ { "source": 0 } ])")) + R"(,
+		"materials": [ )" + material + R"( ],
+		"meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0 } ] } ],
+		"nodes": [ { "mesh": 0 } ],
+		"scenes": [ { "nodes": [ 0 ] } ]
+	})";
+	}
+
+	void WriteBytes(const std::filesystem::path& file, const void* data, size_t size)
+	{
+		std::ofstream out(file, std::ios::binary);
+		out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+	}
+
+	void Put32(std::vector<unsigned char>& out, uint32_t value)
+	{
+		for (int i = 0; i < 4; i++) {
+			out.push_back(static_cast<unsigned char>(value >> (8 * i)));
+		}
+	}
+
+	//Binary glTF of one triangle whose base color texture is a PNG stored in the binary chunk (bufferView 1)
+	std::vector<unsigned char> TexturedGlb(const std::vector<unsigned char>& png)
+	{
+		const float positions[9] = { 0, 0, 0, 0, 0, 1, 1, 0, 0 };
+		std::vector<unsigned char> bin(reinterpret_cast<const unsigned char*>(positions), reinterpret_cast<const unsigned char*>(positions) + 36);
+		bin.insert(bin.end(), png.begin(), png.end());
+		while (bin.size() % 4 != 0) {
+			bin.push_back(0);
+		}
+		std::string json = R"({ "asset": { "version": "2.0" },
+			"buffers": [ { "byteLength": )" + std::to_string(bin.size()) + R"( } ],
+			"bufferViews": [ { "buffer": 0, "byteLength": 36 }, { "buffer": 0, "byteOffset": 36, "byteLength": )" + std::to_string(png.size()) + R"( } ],
+			"accessors": [ { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 0, 1] } ],
+			"images": [ { "bufferView": 1, "mimeType": "image/png" } ],
+			"textures": [ { "source": 0 } ],
+			"materials": [ { "name": "leaf", "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } } ],
+			"meshes": [ { "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0 } ] } ],
+			"nodes": [ { "mesh": 0 } ],
+			"scenes": [ { "nodes": [ 0 ] } ] })";
+		while (json.size() % 4 != 0) {
+			json += ' ';
+		}
+		std::vector<unsigned char> glb;
+		Put32(glb, 0x46546C67u);
+		Put32(glb, 2);
+		Put32(glb, static_cast<uint32_t>(12 + 8 + json.size() + 8 + bin.size()));
+		Put32(glb, static_cast<uint32_t>(json.size()));
+		Put32(glb, 0x4E4F534Au);
+		glb.insert(glb.end(), json.begin(), json.end());
+		Put32(glb, static_cast<uint32_t>(bin.size()));
+		Put32(glb, 0x004E4942u);
+		glb.insert(glb.end(), bin.begin(), bin.end());
+		return glb;
+	}
+
+	bool IsOnePixelImage(const std::filesystem::path& file)
+	{
+		std::vector<unsigned char> pixels;
+		unsigned w = 0, h = 0;
+		return lodepng::decode(pixels, w, h, file.string()) == 0 && w == 1 && h == 1;
+	}
+}
+
+TEST_CASE("LoadGltf reads baseColorFactor; default white")
+{
+	std::vector<Material> materials;
+	std::vector<SourceModel> variants;
+	std::string error;
+	const std::string colored = TexturedGltf(R"({ "name": "paint", "pbrMetallicRoughness": { "baseColorFactor": [0.2, 0.4, 0.6, 1] } })", "[]");
+	REQUIRE_MESSAGE(LoadText(colored, materials, variants, error), error);
+	REQUIRE(materials.size() >= 1);
+	CHECK(materials[0].baseColor.r == doctest::Approx(0.2f));
+	CHECK(materials[0].baseColor.g == doctest::Approx(0.4f));
+	CHECK(materials[0].baseColor.b == doctest::Approx(0.6f));
+	CHECK(materials[0].baseColor.a == doctest::Approx(1.0f));
+	REQUIRE_MESSAGE(LoadText(TexturedGltf(R"({ "name": "plain" })", "[]"), materials, variants, error), error);
+	CHECK(materials[0].baseColor == glm::vec4(1.0f));
+}
+
+TEST_CASE("LoadGltf extracts a data-URI image to a file next to the model")
+{
+	const std::filesystem::path folder = ModelFolder("data_uri", "tree_a");
+	const std::vector<unsigned char> png = TinyPng();
+	const std::string images = R"([ { "uri": "data:image/png;base64,)" + Base64(png.data(), png.size()) + R"(" } ])";
+	const std::string json = TexturedGltf(R"({ "name": "leaf", "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } })", images);
+	WriteBytes(folder / "tree_a.gltf", json.data(), json.size());
+	std::vector<Material> materials;
+	std::vector<SourceModel> variants;
+	std::string error;
+	REQUIRE_MESSAGE(LoadGltf(folder / "tree_a.gltf", materials, variants, error), error);
+	CHECK(materials[0].albedo == "ptg_textures/tree_a_image0.png");
+	CHECK(IsOnePixelImage(folder / materials[0].albedo));
+	std::filesystem::remove_all(folder.parent_path());
+}
+
+TEST_CASE("LoadGltf extracts a bufferView image of a .glb")
+{
+	const std::filesystem::path folder = ModelFolder("glb_image", "bush");
+	const std::vector<unsigned char> glb = TexturedGlb(TinyPng());
+	WriteBytes(folder / "bush.glb", glb.data(), glb.size());
+	std::vector<Material> materials;
+	std::vector<SourceModel> variants;
+	std::string error;
+	REQUIRE_MESSAGE(LoadGltf(folder / "bush.glb", materials, variants, error), error);
+	REQUIRE(variants.size() == 1);
+	CHECK(materials[0].albedo == "ptg_textures/bush_image0.png");
+	const std::filesystem::path image = folder / "ptg_textures" / "bush_image0.png";
+	REQUIRE(IsOnePixelImage(image));
+	//A second load keeps the file it wrote
+	const auto written = std::filesystem::last_write_time(image);
+	REQUIRE(LoadGltf(folder / "bush.glb", materials, variants, error));
+	CHECK(std::filesystem::last_write_time(image) == written);
+	std::filesystem::remove_all(folder.parent_path());
+}
+
+TEST_CASE("ScaleModel scales positions, keeps normals")
+{
+	SourceModel model;
+	model.parts.push_back(Grid(2));
+	const Vertex before = model.parts[0].vertices[4];
+	ScaleModel(model, 3.0f);
+	const Vertex& after = model.parts[0].vertices[4];
+	CHECK(after.position.x == doctest::Approx(before.position.x * 3.0f));
+	CHECK(after.position.y == doctest::Approx(before.position.y * 3.0f));
+	CHECK(after.position.z == doctest::Approx(before.position.z * 3.0f));
+	CHECK(after.normal == before.normal);
+}
+
+TEST_CASE("CacheKey changes with a .glb file and with the scale")
+{
+	const std::filesystem::path folder = ModelFolder("cache_key", "m");
+	const std::vector<uint32_t> targets = { 100 };
+	const uint64_t empty = CacheKey(folder, targets);
+	WriteBytes(folder / "m.glb", "abcd", 4);
+	const uint64_t withGlb = CacheKey(folder, targets);
+	CHECK(withGlb != empty);
+	WriteBytes(folder / "m.glb", "abcdefgh", 8);
+	CHECK(CacheKey(folder, targets) != withGlb);
+	CHECK(CacheKey(folder, targets, 2.0f) != CacheKey(folder, targets, 1.0f));
+	std::filesystem::remove_all(folder.parent_path());
+}
+
+TEST_CASE("LoadOrBuild builds, caches, and reads the cache back with the same key; another scale rebuilds")
+{
+	const std::filesystem::path folder = ModelFolder("load_or_build", "m");
+	const std::string json = TriangleGltf(R"([ { "mesh": 0 } ])", "[ 0 ]");
+	WriteBytes(folder / "m.gltf", json.data(), json.size());
+	const std::filesystem::path cache = folder.parent_path() / "cache" / "m.mesh";
+	ModelMesh mesh;
+	bool fromCache = true;
+	std::string error;
+	REQUIRE_MESSAGE(LoadOrBuild(folder / "m.gltf", cache, { 100 }, 1.0f, mesh, fromCache, error), error);
+	CHECK_FALSE(fromCache);
+	REQUIRE(std::filesystem::exists(cache));
+	REQUIRE(mesh.variants.size() == 1);
+	const glm::vec3 size = mesh.variants[0].boundsMax - mesh.variants[0].boundsMin;
+
+	REQUIRE(LoadOrBuild(folder / "m.gltf", cache, { 100 }, 1.0f, mesh, fromCache, error));
+	CHECK(fromCache);
+
+	REQUIRE(LoadOrBuild(folder / "m.gltf", cache, { 100 }, 2.0f, mesh, fromCache, error));
+	CHECK_FALSE(fromCache);
+	const glm::vec3 scaled = mesh.variants[0].boundsMax - mesh.variants[0].boundsMin;
+	CHECK(scaled.x == doctest::Approx(size.x * 2.0f));
+	CHECK(scaled.z == doctest::Approx(size.z * 2.0f));
+
+	//Not written when asked not to
+	std::filesystem::remove(cache);
+	REQUIRE(LoadOrBuild(folder / "m.gltf", cache, { 100 }, 1.0f, mesh, fromCache, error, false));
+	CHECK_FALSE(std::filesystem::exists(cache));
+	CHECK_FALSE(LoadOrBuild(folder / "gone.gltf", cache, { 100 }, 1.0f, mesh, fromCache, error));
+	std::filesystem::remove_all(folder.parent_path());
 }

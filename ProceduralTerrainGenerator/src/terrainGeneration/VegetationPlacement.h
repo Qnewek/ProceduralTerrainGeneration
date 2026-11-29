@@ -35,6 +35,8 @@ namespace vegetation
 		int variants = 0;
 		Layer layer = Layer::TREES;
 		std::vector<float> sinkPerSlope{};	//per variant (vegetation::Variant::sinkPerSlope, metres); missing = 0
+		//Names (of models of other sets) this model stands in for; a model of the name itself always wins (modelsets::StandInAliases)
+		std::vector<std::string> aliases{};
 	};
 
 	struct Instance {

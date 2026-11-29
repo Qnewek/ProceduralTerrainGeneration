@@ -58,8 +58,10 @@ public:
 	bool CullShadows(Camera& camera, const glm::mat4& sunViewProjection, const TerrainRenderSettings& settings, VegetationModels* models);
 	void DrawShadow(const FrameUniforms::Block& block, Camera& camera, const TerrainRenderSettings& settings, VegetationModels& models);
 	//A set of plants besides the chunks (the eroded copy of the partial map), XZ in world units before modelScale: replaces the previous set.
-	//Culled, drawn and shadowed with the plants of the chunks; kept by Update and ForgetChunks
-	void SetExtraInstances(const std::vector<vegetation::Instance>& instances);
+	//Culled, drawn and shadowed with the plants of the chunks; kept by Update and ForgetChunks, dropped once the model list is not the one
+	//it was placed with
+	//@param listVersion - VegetationModels::ListVersion of the models the instances name (when the placement started)
+	void SetExtraInstances(const std::vector<vegetation::Instance>& instances, uint64_t listVersion);
 	//World units of a side of the squares the extra set is culled by; a set already in vegetation::SortIntoSquares order of these is not sorted again
 	static float ExtraSquare();
 	void ClearExtraInstances();
@@ -187,6 +189,8 @@ private:
 	void BuildTables(const VegetationModels& models);
 	//BuildTables when ready models or baked impostors changed
 	void EnsureTables(const VegetationModels& models);
+	//Drops every placed instance (chunks, extra set, running placements) when the model list was replaced (VegetationModels::ListVersion)
+	void DropOldList(const VegetationModels& models);
 	//Instances to draw: every ground chunk's own, or the part of a placed coarser chunk over it, or its placed finer chunks
 	void CollectRanges(const ChunkWorld& chunks);
 	void DestroyStatsRing();
@@ -201,6 +205,7 @@ private:
 	std::vector<DrawRange> drawRanges;
 	//The extra set: one range of the placed buffer, sorted into squares of a chunk of level 0, one DrawRange per square that has plants
 	uint32_t extraOffset = 0, extraCount = 0;
+	uint64_t extraListVersion = 0;		//model list the extra set names
 	std::vector<DrawRange> extraRanges;
 	//Settings the placed instances were made with; a change places everything again
 	std::vector<std::vector<biome::Plant>> placedPlants;
@@ -209,6 +214,9 @@ private:
 	std::shared_ptr<const hydrology::Network> placedRivers;
 	std::optional<ChunkWorld::TexelRect> placedBounds;		//of the chunks (partial map)
 	int placedReadyModels = -1;
+	//Model list the instances name (VegetationModels::ListVersion), and the settingsVersion from which placements are of that list
+	uint64_t placedListVersion = 0;
+	uint64_t dropBefore = 0;
 
 	bool enabled = true;
 	bool impostors = true;

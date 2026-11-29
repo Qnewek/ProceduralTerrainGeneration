@@ -4,6 +4,7 @@
 
 #include "GpuErosion.h"
 #include "GpuHeightGenerator.h"
+#include "ModelSets.h"
 #include "TerrainMaterials.h"
 #include "VegetationModels.h"
 #include "WaterSurface.h"
@@ -26,9 +27,9 @@ void AppServices::Initialize()
 	for (const TerrainMaterial& m : materials->GetMaterials()) {
 		materialNames.push_back(m.name);
 	}
-	//Optional as well: without it there is no vegetation
+	//Optional as well: without it there is no vegetation. The model set chosen last time (the Vegetation tab writes it)
 	vegetation = std::make_unique<VegetationModels>();
-	if (!vegetation->Initialize("res/vegetation")) {
+	if (!vegetation->Initialize("res/vegetation", modelsets::ReadSettings(modelsets::settingsFile).modelSet)) {
 		std::cout << "[ERROR] Vegetation models not loaded" << std::endl;
 	}
 }

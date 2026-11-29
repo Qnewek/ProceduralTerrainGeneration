@@ -34,6 +34,8 @@ void MapBiomesPipeline::Initialize(GpuHeightGenerator* _generator, std::vector<s
 
 void MapBiomesPipeline::SetVegetationModels(const VegetationModels* models)
 {
+	vegetationModels = models;
+	plantModelsListVersion = models ? models->ListVersion() : 0;
 	std::vector<BiomeEditor::PlantModel> names;
 	if (models) {
 		for (const VegetationModels::Model& m : models->GetModels()) {
@@ -457,6 +459,10 @@ void MapBiomesPipeline::ImGuiDraw(const HeightField& map, const std::filesystem:
 	const std::function<void(std::optional<geo::GeoReference>)>& onGeoreferenceChanged,
 	const std::function<void(mapedit::Step)>& onPushHistory, TerrainView& view, utilities::heightMapMode& displayMode)
 {
+	//Another model set (Vegetation tab): the editor lists its models
+	if (vegetationModels && vegetationModels->ListVersion() != plantModelsListVersion) {
+		SetVegetationModels(vegetationModels);
+	}
 	if (map.Empty()) {
 		ImGui::TextWrapped("Load a map or open a project first.");
 		return;

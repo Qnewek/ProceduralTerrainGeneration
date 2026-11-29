@@ -50,6 +50,9 @@ ProceduralTerrainGenerator/exports/
 ProceduralTerrainGenerator/res/textures/terrain/
 ProceduralTerrainGenerator/res/vegetation/models/
 ProceduralTerrainGenerator/res/vegetation/cache/
+ProceduralTerrainGenerator/res/vegetation/sets/
+ProceduralTerrainGenerator/res/vegetation/vegetation_models.user.json
+ProceduralTerrainGenerator/settings/
 *.pgm
 
 # Python cache

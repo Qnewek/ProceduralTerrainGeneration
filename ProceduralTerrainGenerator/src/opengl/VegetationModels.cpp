@@ -159,10 +159,25 @@ VegetationModels::VegetationModels() = default;
 
 VegetationModels::~VegetationModels()
 {
-	stopping = true;
+	{
+		std::lock_guard lock(jobsMutex);
+		stopping = true;
+		jobs.clear();
+	}
+	jobsReady.notify_all();
 	for (std::thread& worker : workers) {
 		worker.join();
 	}
+	ReleaseModels();
+	glDeleteTextures(1, &fallbackAlbedo);
+	glDeleteTextures(1, &fallbackDetail);
+	glDeleteVertexArrays(1, &impostorVao);
+	glDeleteFramebuffers(1, &bakeFramebuffer);
+	glDeleteRenderbuffers(1, &bakeDepth);
+}
+
+void VegetationModels::ReleaseModels()
+{
 	for (const BakeJob& job : bakeQueue) {
 		glDeleteTextures(1, &job.albedo);
 		glDeleteTextures(1, &job.normal);
@@ -177,14 +192,96 @@ VegetationModels::~VegetationModels()
 		glDeleteTextures(1, &model.impostorAlbedo);
 		glDeleteTextures(1, &model.impostorNormal);
 	}
-	glDeleteTextures(1, &fallbackAlbedo);
-	glDeleteTextures(1, &fallbackDetail);
-	glDeleteVertexArrays(1, &impostorVao);
-	glDeleteFramebuffers(1, &bakeFramebuffer);
-	glDeleteRenderbuffers(1, &bakeDepth);
+	models.clear();
 }
 
-bool VegetationModels::Initialize(const std::string& _resourceDir)
+void VegetationModels::BuildList(const modelsets::Set& set)
+{
+	const std::vector<std::vector<std::string>> aliases = modelsets::StandInAliases(set, modelsets::KnownKinds(resourceDir));
+	for (const auto& [kind, name] : set.fallback) {
+		if (std::none_of(set.models.begin(), set.models.end(), [&](const modelsets::Entry& e) { return e.name == name; })) {
+			std::cout << "[LOG] VegetationModels: set " << set.id << ": the stand-in for " << kind << " \"" << name
+				<< "\" is not in the set, missing " << kind << " models get none" << std::endl;
+		}
+	}
+	models.clear();
+	models.reserve(set.models.size());
+	for (size_t i = 0; i < set.models.size(); i++) {
+		const modelsets::Entry& entry = set.models[i];
+		Model model;
+		model.name = entry.name;
+		model.asset = entry.asset;
+		model.kind = entry.kind;
+		model.lodTargets = entry.lods;
+		model.scale = entry.scale;
+		model.aliases = aliases[i];
+		model.exportAsset = modelsets::ExportAsset(set, entry);
+		model.source = modelsets::SourceFile(set, entry);
+		model.cache = modelsets::CacheFile(resourceDir, set, entry);
+		models.push_back(std::move(model));
+	}
+	activeSet = set.id;
+	listVersion++;
+	tablesVersion++;
+	{
+		std::lock_guard lock(jobsMutex);
+		jobs.clear();
+		for (size_t i = 0; i < models.size(); i++) {
+			const Model& model = models[i];
+			jobs.push_back({ i, listVersion, model.source, model.cache, model.lodTargets, model.scale,
+				set.id == modelsets::defaultId ? "run python tools/fetch_models.py" : "missing " + model.source.string() });
+		}
+	}
+	jobsReady.notify_all();
+	std::cout << "[LOG] VegetationModels: model set " << set.id << ", loading " << models.size() << " models" << std::endl;
+}
+
+bool VegetationModels::SwitchSet(const std::string& setId, std::string& error)
+{
+	if (setId == activeSet) {
+		return true;
+	}
+	modelsets::Set set;
+	if (!modelsets::ReadSet(resourceDir, setId, set, error)) {
+		std::cout << "[ERROR] VegetationModels: " << error << std::endl;
+		return false;
+	}
+	ReleaseModels();
+	{
+		std::lock_guard lock(finishedMutex);
+		finished.clear();
+	}
+	if (preview) {
+		preview->selected = 0;
+		preview->variant = 0;
+		preview->lod = 0;
+		preview->valid = false;
+		preview->renderedModel = -1;
+	}
+	BuildList(set);
+	return true;
+}
+
+std::vector<std::string> VegetationModels::SetIds() const
+{
+	return modelsets::ListSets(resourceDir);
+}
+
+std::vector<vegexport::Model> VegetationModels::ExportModels() const
+{
+	std::vector<vegexport::Model> list;
+	for (const Model& m : models) {
+		const bool ready = m.state == State::READY && !m.variants.empty();
+		vegexport::Model e{ m.name, m.kind, m.exportAsset, ready ? static_cast<int>(m.variants.size()) : 0, m.source, m.lodTargets, m.cache,
+			vegetation::SinksOf(m.variants) };
+		e.scale = m.scale;
+		e.aliases = m.aliases;
+		list.push_back(std::move(e));
+	}
+	return list;
+}
+
+bool VegetationModels::Initialize(const std::string& _resourceDir, const std::string& setId)
 {
 	resourceDir = _resourceDir;
 	shader = std::make_unique<Shader>("res/shaders/VegetationShaders/vegetation_vertex.shader", "res/shaders/VegetationShaders/vegetation_fragment.shader");
@@ -195,39 +292,19 @@ bool VegetationModels::Initialize(const std::string& _resourceDir)
 	}
 	glCreateVertexArrays(1, &impostorVao);
 	SetInstanceAttributes(impostorVao, 0, 0);
-	const std::filesystem::path manifestPath = std::filesystem::path(resourceDir) / "vegetation_models.json";
-	try {
-		std::ifstream file(manifestPath);
-		if (!file) {
-			std::cout << "[ERROR] VegetationModels: cannot open " << manifestPath.string() << std::endl;
+	modelsets::Set set;
+	std::string error;
+	if (!modelsets::ReadSet(resourceDir, setId, set, error)) {
+		std::cout << "[ERROR] VegetationModels: " << error << std::endl;
+		if (setId == modelsets::defaultId || !modelsets::ReadSet(resourceDir, modelsets::defaultId, set, error)) {
+			std::cout << "[ERROR] VegetationModels: " << error << std::endl;
 			return false;
 		}
-		const nlohmann::json manifest = nlohmann::json::parse(file);
-		const nlohmann::json& defaults = manifest.at("lodTriangles");
-		for (const nlohmann::json& entry : manifest.at("models")) {
-			Model model;
-			model.name = entry.at("name").get<std::string>();
-			model.asset = entry.at("asset").get<std::string>();
-			model.kind = entry.value("kind", std::string("tree"));
-			if (entry.contains("lods")) {
-				model.lodTargets = entry.at("lods").get<std::vector<uint32_t>>();
-			}
-			else if (defaults.contains(model.kind)) {
-				model.lodTargets = defaults.at(model.kind).get<std::vector<uint32_t>>();
-			}
-			if (model.lodTargets.empty() || model.lodTargets.size() > 8) {
-				std::cout << "[ERROR] VegetationModels: " << model.name << " needs 1 to 8 levels of detail" << std::endl;
-				return false;
-			}
-			models.push_back(model);
-		}
-	}
-	catch (const std::exception& e) {
-		std::cout << "[ERROR] VegetationModels: " << manifestPath.string() << ": " << e.what() << std::endl;
-		return false;
+		std::cout << "[LOG] VegetationModels: model set " << setId << " not read, the default set is used" << std::endl;
 	}
 
-	const unsigned char neutralAlbedo[4] = { 128, 128, 128, 255 };
+	//White: glTF multiplies the base color factor (Material::baseColor) into a white map where a material has none
+	const unsigned char neutralAlbedo[4] = { 255, 255, 255, 255 };
 	const unsigned char neutralDetail[4] = { flatNormal, flatNormal, defaultRoughness, noOcclusion };
 	fallbackAlbedo = CreateTexture(1, 1, neutralAlbedo, false);
 	fallbackDetail = CreateTexture(1, 1, neutralDetail, false);
@@ -249,62 +326,46 @@ bool VegetationModels::Initialize(const std::string& _resourceDir)
 	const unsigned int workerCount = std::clamp(std::thread::hardware_concurrency() / 2, 1u, maxWorkers);
 	for (unsigned int i = 0; i < workerCount; i++) {
 		workers.emplace_back([this] {
-			while (!stopping) {
-				const size_t index = nextJob++;
-				if (index >= models.size()) {
-					return;
+			while (true) {
+				LoadJob job;
+				{
+					std::unique_lock lock(jobsMutex);
+					jobsReady.wait(lock, [this] { return stopping || !jobs.empty(); });
+					if (stopping) {
+						return;
+					}
+					job = std::move(jobs.front());
+					jobs.pop_front();
 				}
-				auto loaded = std::make_unique<Loaded>(Load(index));
+				auto loaded = std::make_unique<Loaded>(Load(job));
 				std::lock_guard lock(finishedMutex);
-				finished.emplace_back(index, std::move(loaded));
+				finished.push_back({ job.index, job.listVersion, std::move(loaded) });
 			}
 		});
 	}
-	std::cout << "[LOG] VegetationModels: loading " << models.size() << " models on " << workerCount << " threads" << std::endl;
+	std::cout << "[LOG] VegetationModels: " << workerCount << " loading threads" << std::endl;
+	BuildList(set);
 	return true;
 }
 
-std::filesystem::path VegetationModels::SourceFile(const Model& model) const
-{
-	return std::filesystem::path(resourceDir) / "models" / model.asset / (model.asset + ".gltf");
-}
-
-std::filesystem::path VegetationModels::CacheFile(const Model& model) const
-{
-	return std::filesystem::path(resourceDir) / "cache" / (model.asset + ".mesh");
-}
-
-VegetationModels::Loaded VegetationModels::Load(size_t index) const
+VegetationModels::Loaded VegetationModels::Load(const LoadJob& job)
 {
 	const auto start = std::chrono::steady_clock::now();
-	const Model& model = models[index];
 	Loaded loaded;
-	const std::filesystem::path gltf = SourceFile(model);
-	const std::filesystem::path folder = gltf.parent_path();
-	if (!std::filesystem::exists(gltf)) {
+	const std::filesystem::path folder = job.source.parent_path();
+	if (!std::filesystem::exists(job.source)) {
 		loaded.state = State::MISSING;
-		loaded.error = "run python tools/fetch_models.py";
+		loaded.error = job.missingHint;
 		return loaded;
 	}
-	const uint64_t key = vegetation::CacheKey(folder, model.lodTargets);
-	const std::filesystem::path cache = CacheFile(model);
-	if (vegetation::LoadCache(cache, loaded.mesh, key)) {
-		loaded.fromCache = true;
+	std::string cacheError;
+	if (!vegetation::LoadOrBuild(job.source, job.cache, job.lodTargets, job.scale, loaded.mesh, loaded.fromCache, cacheError)) {
+		loaded.state = State::FAILED;
+		loaded.error = cacheError;
+		return loaded;
 	}
-	else {
-		std::vector<vegetation::Material> materials;
-		std::vector<vegetation::SourceModel> variants;
-		if (!vegetation::LoadGltf(gltf, materials, variants, loaded.error)) {
-			loaded.state = State::FAILED;
-			return loaded;
-		}
-		for (vegetation::SourceModel& variant : variants) {
-			vegetation::MoveBaseToOrigin(variant);
-		}
-		loaded.mesh = vegetation::BuildLods(materials, variants, model.lodTargets);
-		if (!vegetation::SaveCache(cache, loaded.mesh, key)) {
-			std::cout << "[ERROR] VegetationModels: cannot write " << cache.string() << std::endl;
-		}
+	if (!cacheError.empty()) {
+		std::cout << "[ERROR] VegetationModels: " << cacheError << std::endl;
 	}
 
 	for (const vegetation::Material& material : loaded.mesh.materials) {
@@ -603,6 +664,7 @@ void VegetationModels::DrawMeshesIndirect(int modelIndex, int firstCommand)
 		glBindTextureUnit(detailUnit, albedo ? model.detail[run.material] : fallbackDetail);
 		shader->SetUniform1i("alphaTest", material.alphaTest);
 		shader->SetUniform1i("foliage", material.foliage);
+		shader->SetUniform4f("baseColor", material.baseColor.r, material.baseColor.g, material.baseColor.b, material.baseColor.a);
 		glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
 			reinterpret_cast<const void*>(static_cast<uintptr_t>(firstCommand + run.first) * 5 * sizeof(GLuint)), run.count, 0);
 	}
@@ -623,13 +685,16 @@ std::vector<unsigned char> VegetationModels::ImpostorAtlas(int modelIndex, int v
 
 void VegetationModels::Update()
 {
-	std::vector<std::pair<size_t, std::unique_ptr<Loaded>>> ready;
+	std::vector<Finished> ready;
 	{
 		std::lock_guard lock(finishedMutex);
 		ready.swap(finished);
 	}
-	for (auto& [index, loaded] : ready) {
-		Install(index, *loaded);
+	for (Finished& done : ready) {
+		//Loaded for a list replaced since (SwitchSet): dropped
+		if (done.listVersion == listVersion && done.index < models.size()) {
+			Install(done.index, *done.loaded);
+		}
 	}
 	StepImpostorBaking();
 }
@@ -679,6 +744,7 @@ void VegetationModels::Draw(int modelIndex, int variant, int lod, int firstInsta
 		glBindTextureUnit(detailUnit, albedo ? model.detail[part.material] : fallbackDetail);
 		shader->SetUniform1i("alphaTest", material.alphaTest);
 		shader->SetUniform1i("foliage", material.foliage);
+		shader->SetUniform4f("baseColor", material.baseColor.r, material.baseColor.g, material.baseColor.b, material.baseColor.a);
 		glDrawElementsInstancedBaseInstance(GL_TRIANGLES, static_cast<GLsizei>(part.indexCount), GL_UNSIGNED_INT,
 			reinterpret_cast<const void*>(static_cast<uintptr_t>(part.firstIndex) * sizeof(uint32_t)), instanceCount, static_cast<GLuint>(firstInstance));
 	}

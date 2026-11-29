@@ -630,6 +630,41 @@ TEST_CASE("WriteModel writes every variant as a node with the materials and thei
 	std::filesystem::remove_all(pack);
 }
 
+TEST_CASE("WriteModel writes the base color factor and the scale")
+{
+	const std::filesystem::path source = TempFolder("colored_source");
+	const std::filesystem::path pack = TempFolder("colored_pack");
+	const terrainmesh::Mesh quad = terrainmesh::Quad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, 0.0f);
+	std::vector<meshfile::Material> materials(1);
+	materials[0].name = "paint";
+	materials[0].color = glm::vec4(0.5f, 0.25f, 1.0f, 1.0f);
+	const std::vector<unsigned char> glb = meshfile::EncodeGlb({ { "a", { { &quad, 0 } } } }, materials, "test");
+	std::string error;
+	REQUIRE(WriteFileAtomic(source / "box.glb", glb.data(), glb.size(), error));
+
+	vegexport::Model model{ "Box", "rock", "box", 1, source / "box.glb" };
+	model.scale = 2.0f;
+	const vegexport::ModelFile file = vegexport::WriteModel(model, pack);
+	REQUIRE_MESSAGE(file.path == "vegetation/box.glb", file.error);
+
+	const std::filesystem::path written = pack / file.path;
+	cgltf_options options{};
+	cgltf_data* data = nullptr;
+	REQUIRE(cgltf_parse_file(&options, written.string().c_str(), &data) == cgltf_result_success);
+	REQUIRE(data->materials_count >= 1);
+	const cgltf_float* factor = data->materials[0].pbr_metallic_roughness.base_color_factor;
+	CHECK(factor[0] == doctest::Approx(0.5f));
+	CHECK(factor[1] == doctest::Approx(0.25f));
+	CHECK(factor[2] == doctest::Approx(1.0f));
+	const cgltf_accessor* positions = data->nodes[0].mesh->primitives[0].attributes[0].data;
+	REQUIRE(positions->has_min);
+	CHECK(positions->max[0] - positions->min[0] == doctest::Approx(2.0f));
+	CHECK(positions->max[2] - positions->min[2] == doctest::Approx(2.0f));
+	cgltf_free(data);
+	std::filesystem::remove_all(source);
+	std::filesystem::remove_all(pack);
+}
+
 TEST_CASE("GLB keeps several primitives per node and the material options of models")
 {
 	const terrainmesh::Mesh a = terrainmesh::Quad({ 0.0f, 0.0f }, { 1.0f, 1.0f }, 0.0f);

@@ -145,6 +145,8 @@ private:
 
 	mapbiomes::Settings settings = mapbiomes::Default(std::nullopt);
 	BiomeEditor editor;
+	const VegetationModels* vegetationModels = nullptr;	//shared (AppServices)
+	uint64_t plantModelsListVersion = 0;	//VegetationModels::ListVersion the editor lists the models of
 	std::vector<std::string> materialNames;	//in the order of their ids, for the export of the splat map
 	GpuHeightGenerator* generator = nullptr;	//shared (AppServices)
 	std::unique_ptr<TextureClass> climateTexture;	//GL_RG16F, the last climate computed

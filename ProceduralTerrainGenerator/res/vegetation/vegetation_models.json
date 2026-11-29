@@ -1,5 +1,6 @@
 {
-	"comment": "Vegetation and rock models (CC0, Poly Haven), downloaded by tools/fetch_models.py into res/vegetation/models/<asset>/. kind = tree | shrub | rock sets the default triangle counts of the levels of detail (lods, nearest first); foliage = materials simplified by dropping cards instead of collapsing edges (by default: alpha-tested materials and names with leaf, leaves, twig, needle).",
+	"comment": "Vegetation and rock models (CC0, Poly Haven), downloaded by tools/fetch_models.py into res/vegetation/models/<asset>/. kind = tree | shrub | rock sets the default triangle counts of the levels of detail (lods, nearest first); foliage = materials simplified by dropping cards instead of collapsing edges (by default: alpha-tested materials and names with leaf, leaves, twig, needle). This is the default model set; other sets are res/vegetation/sets/<id>/set.json in the same format, with an optional scale per model, and entries of vegetation_models.user.json are appended to this list. fallback = per kind, the model drawn for names (of models of other sets) this set does not have.",
+	"fallback": { "tree": "Deciduous tree", "shrub": "Shrub", "rock": "Rock" },
 	"lodTriangles": {
 		"tree": [ 150000, 30000, 6000 ],
 		"shrub": [ 4000, 1000, 250 ],

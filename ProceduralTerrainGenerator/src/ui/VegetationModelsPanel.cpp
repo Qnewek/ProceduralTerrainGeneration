@@ -6,7 +6,43 @@
 
 #include "imgui.h"
 
+#include "ModelSets.h"
 #include "VegetationModels.h"
+
+namespace
+{
+	//Choice of the model set; the choice is kept in modelsets::settingsFile for the next start
+	void ModelSetCombo(VegetationModels& vm)
+	{
+		static std::string error;
+		if (ImGui::BeginCombo("Model set", vm.ActiveSet().c_str())) {
+			//Read while open: a set copied into res/vegetation/sets/ shows up without a restart
+			for (const std::string& id : vm.SetIds()) {
+				const bool active = id == vm.ActiveSet();
+				if (ImGui::Selectable(id.c_str(), active) && !active) {
+					error.clear();
+					if (vm.SwitchSet(id, error)) {
+						modelsets::Settings settings = modelsets::ReadSettings(modelsets::settingsFile);
+						settings.modelSet = id;
+						if (!modelsets::WriteSettings(modelsets::settingsFile, settings, error)) {
+							error = "The set is used, but not kept for the next start: " + error;
+						}
+					}
+				}
+				if (active) {
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("Plants of biomes name their models: a name the set lacks is drawn by the set's stand-in of its kind");
+		if (!error.empty()) {
+			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+			ImGui::TextWrapped("%s", error.c_str());
+			ImGui::PopStyleColor();
+		}
+	}
+}
 
 void RenderPanels::VegetationModelList(VegetationModels& vm, const LightSource& light)
 {
@@ -17,6 +53,7 @@ void RenderPanels::VegetationModelList(VegetationModels& vm, const LightSource& 
 		ImGui::TextWrapped("The model list (res/vegetation/vegetation_models.json) could not be read.");
 		return;
 	}
+	ModelSetCombo(vm);
 	const int ready = static_cast<int>(std::count_if(models.begin(), models.end(), [](const Model& m) { return m.state == State::READY; }));
 	const int missing = static_cast<int>(std::count_if(models.begin(), models.end(), [](const Model& m) { return m.state == State::MISSING; }));
 	ImGui::Text("Models: %d of %d ready", ready, static_cast<int>(models.size()));
@@ -24,8 +61,12 @@ void RenderPanels::VegetationModelList(VegetationModels& vm, const LightSource& 
 		ImGui::SameLine();
 		ImGui::TextDisabled("(%d loading; the first load builds the levels of detail)", vm.LoadingCount());
 	}
-	if (missing > 0) {
+	if (missing > 0 && vm.ActiveSet() == modelsets::defaultId) {
 		ImGui::TextWrapped("%d models are not downloaded. Download them with: python tools/fetch_models.py", missing);
+	}
+	else if (missing > 0) {
+		ImGui::TextWrapped("%d models have no glTF file in res/vegetation/sets/%s/models/ (the Load column names the file)", missing,
+			vm.ActiveSet().c_str());
 	}
 
 	VegetationModels::Preview& p = *vm.preview;

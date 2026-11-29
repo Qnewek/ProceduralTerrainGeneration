@@ -45,7 +45,7 @@ namespace vegexport {
 		}
 		std::vector<vegetation::ModelInfo> infos;
 		for (const Model& m : input.models) {
-			infos.push_back({ m.name, m.variants, vegetation::LayerOfKind(m.kind), m.sinkPerSlope });
+			infos.push_back({ m.name, m.variants, vegetation::LayerOfKind(m.kind), m.sinkPerSlope, m.aliases });
 		}
 		const vegetation::PreparedPlants plants = vegetation::PreparePlants(input.plants, infos);
 
@@ -350,26 +350,11 @@ namespace vegexport {
 			file.error = "missing " + model.source.filename().string();
 			return file;
 		}
-		//The levels the app built and cached, else built again the same way (a large tree takes seconds)
+		//The levels the app built and cached, else built again the same way (a large tree takes seconds); the app's cache is not written
 		vegetation::ModelMesh built;
-		if (model.cache.empty() || model.lodTargets.empty()
-			|| !vegetation::LoadCache(model.cache, built, vegetation::CacheKey(sourceFolder, model.lodTargets))) {
-			std::vector<vegetation::Material> materials;
-			std::vector<vegetation::SourceModel> variants;
-			if (!vegetation::LoadGltf(model.source, materials, variants, file.error)) {
-				return file;
-			}
-			//Without targets one level as large as the largest variant, which copies the source
-			std::vector<uint32_t> targets = model.lodTargets;
-			size_t largest = 0;
-			for (vegetation::SourceModel& variant : variants) {
-				vegetation::MoveBaseToOrigin(variant);
-				largest = std::max(largest, variant.TriangleCount());
-			}
-			if (targets.empty()) {
-				targets.push_back(static_cast<uint32_t>(std::min<size_t>(largest, UINT32_MAX)));
-			}
-			built = vegetation::BuildLods(materials, variants, targets);
+		bool fromCache = false;
+		if (!vegetation::LoadOrBuild(model.source, model.cache, model.lodTargets, model.scale, built, fromCache, file.error, false)) {
+			return file;
 		}
 		const std::filesystem::path textures = folder / "vegetation" / "textures";
 
@@ -378,6 +363,7 @@ namespace vegexport {
 			const vegetation::Material& source = built.materials[m];
 			meshfile::Material& material = out[m];
 			material.name = source.name;
+			material.color = source.baseColor;
 			material.repeat = true;
 			material.mask = source.alphaTest;
 			material.doubleSided = source.alphaTest || source.foliage;

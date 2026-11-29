@@ -14,6 +14,8 @@ layout(location = 1) out vec4 NormalOut;
 layout(binding = UNIT_PLANT_ALBEDO) uniform sampler2D albedoMap;
 layout(binding = UNIT_PLANT_DETAIL) uniform sampler2D detailMap;
 uniform bool alphaTest;
+//glTF baseColorFactor of the material (Material::baseColor), multiplies the albedo map; the map is white where a material has none
+uniform vec4 baseColor;
 //Leaves and needles: light passing through from behind and softer shading
 uniform bool foliage;
 uniform float normalStrength;
@@ -55,7 +57,7 @@ mat3 cotangentFrame(vec3 n, vec3 p, vec2 uv)
 
 void main()
 {
-    vec4 albedo = texture(albedoMap, UV);
+    vec4 albedo = texture(albedoMap, UV) * baseColor;
     //Shadow map: only the alpha test counts (no detail map, no tangent frame)
     if (depthPass) {
         if (alphaTest && albedo.a * (1.0 + max(textureQueryLod(albedoMap, UV).x, 0.0) * ALPHA_MIP_BOOST) < 0.5) {

@@ -103,6 +103,7 @@ void VegetationLayer::Update(const ChunkWorld& chunks, const VegetationModels* m
 		ForgetChunks();
 		return;
 	}
+	DropOldList(*models);
 	EnsureTables(*models);
 	const int ready = tablesReadyModels;
 	//Anything placement depends on changed: place every chunk again, nearest first, showing the old instances meanwhile
@@ -204,6 +205,22 @@ void VegetationLayer::ForgetChunks()
 	placedReadyModels = -1;
 }
 
+void VegetationLayer::DropOldList(const VegetationModels& models)
+{
+	//The extra set names models of the list it was placed with
+	if (extraCount > 0 && extraListVersion != models.ListVersion()) {
+		ClearExtraInstances();
+	}
+	if (models.ListVersion() == placedListVersion) {
+		return;
+	}
+	//Every instance of the chunks names a model of the old list: drop them all, also placements still running
+	ForgetChunks();
+	settingsVersion++;
+	dropBefore = settingsVersion;
+	placedListVersion = models.ListVersion();
+}
+
 void VegetationLayer::EnsureTables(const VegetationModels& models)
 {
 	if (models.TablesVersion() != tablesVersion) {
@@ -216,9 +233,10 @@ float VegetationLayer::ExtraSquare()
 	return static_cast<float>(ChunkWorld::chunkSize) * TerrainView::worldUnitsPerTexel;
 }
 
-void VegetationLayer::SetExtraInstances(const std::vector<vegetation::Instance>& instances)
+void VegetationLayer::SetExtraInstances(const std::vector<vegetation::Instance>& instances, uint64_t listVersion)
 {
 	ClearExtraInstances();
+	extraListVersion = listVersion;
 	if (instances.empty()) {
 		return;
 	}
@@ -272,6 +290,10 @@ void VegetationLayer::ClearExtraInstances()
 
 void VegetationLayer::Install(const Placing& p, PlacementResult& result)
 {
+	//Placed with the models of a list replaced since (DropOldList)
+	if (p.settingsVersion < dropBefore) {
+		return;
+	}
 	ChunkInstances& chunk = placed[p.key];
 	Release(chunk);
 	chunk.generation = p.generation;
@@ -539,7 +561,7 @@ void VegetationLayer::BuildTables(const VegetationModels& models)
 		const VegetationModels::Model& model = list[m];
 		const bool isReady = model.state == VegetationModels::State::READY && !model.variants.empty();
 		modelInfos.push_back({ model.name, isReady ? static_cast<int>(model.variants.size()) : 0, vegetation::LayerOfKind(model.kind),
-			vegetation::SinksOf(model.variants) });
+			vegetation::SinksOf(model.variants), model.aliases });
 		ready += model.state == VegetationModels::State::READY ? 1 : 0;
 		if (!isReady) {
 			continue;
@@ -646,6 +668,7 @@ void VegetationLayer::Draw(Camera& camera, const LightSource& light, const Terra
 	//Non-blocking read of fenced stats buffers finished since previous frames
 	PollStatsRing();
 	if (models) {
+		DropOldList(*models);
 		EnsureTables(*models);
 	}
 	if (!enabled || !models || settings.map2d || (drawRanges.empty() && extraRanges.empty()) || groupCount == 0) {
@@ -666,6 +689,10 @@ void VegetationLayer::Draw(Camera& camera, const LightSource& light, const Terra
 
 bool VegetationLayer::CullShadows(Camera& camera, const glm::mat4& sunViewProjection, const TerrainRenderSettings& settings, VegetationModels* models)
 {
+	if (models) {
+		DropOldList(*models);
+		EnsureTables(*models);
+	}
 	if (!enabled || !shadows || !models || settings.map2d || (drawRanges.empty() && extraRanges.empty()) || groupCount == 0) {
 		return false;
 	}

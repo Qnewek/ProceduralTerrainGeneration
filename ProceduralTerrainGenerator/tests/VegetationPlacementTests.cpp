@@ -422,6 +422,47 @@ TEST_CASE("PlaceChunk: prepared plants give the same as the plain call")
 	CHECK(HashOf(prepared) == HashOf(plain));
 }
 
+TEST_CASE("PreparePlants: a plant of a missing model resolves to the model standing in for it")
+{
+	std::vector<ModelInfo> standIn{ { "Low tree", 2, Layer::TREES } };
+	standIn[0].aliases = { "Fir" };
+	const std::vector<std::vector<biome::Plant>> plants = { { { "Fir", 0.5f, 1.0f, 1.0f, 30.0f, anywhere, 0.0f } } };
+	const PreparedPlants prepared = PreparePlants(plants, standIn);
+	REQUIRE(prepared.size() == 1);
+	const std::vector<ResolvedPlant>& trees = prepared[0][static_cast<int>(Layer::TREES)];
+	REQUIRE(trees.size() == 1);
+	CHECK(trees[0].model == 0);
+	CHECK(trees[0].plant->model == "Fir");
+}
+
+TEST_CASE("PreparePlants: a real name wins over an alias")
+{
+	std::vector<ModelInfo> list{ { "Fir", 1, Layer::TREES }, { "Low tree", 2, Layer::TREES } };
+	list[1].aliases = { "Fir" };
+	const std::vector<std::vector<biome::Plant>> plants = { { { "Fir", 0.5f, 1.0f, 1.0f, 30.0f, anywhere, 0.0f } } };
+	const PreparedPlants prepared = PreparePlants(plants, list);
+	const std::vector<ResolvedPlant>& trees = prepared[0][static_cast<int>(Layer::TREES)];
+	REQUIRE(trees.size() == 1);
+	CHECK(trees[0].model == 0);
+}
+
+TEST_CASE("PlaceChunk with a stand-in places the stand-in's model and variants")
+{
+	std::vector<ModelInfo> list{ { "Stone", 2, Layer::ROCKS }, { "Low tree", 3, Layer::TREES } };
+	list[1].aliases = { "Fir" };
+	const std::vector<std::vector<biome::Plant>> plants = { { { "Fir", 0.8f, 1.0f, 1.0f, 30.0f, anywhere, 0.0f } } };
+	TestMaps maps(glm::ivec2(0), Flat, glm::vec2(0.0f), 0);
+	std::vector<Instance> placed;
+	PlaceChunk(maps.maps, plants, list, Settings(glm::ivec2(0)), placed);
+	REQUIRE_FALSE(placed.empty());
+	for (const Instance& i : placed) {
+		CHECK(i.model == 1);
+		CHECK(i.variant >= 0);
+		CHECK(i.variant < 3);
+		CHECK(i.layer == Layer::TREES);
+	}
+}
+
 TEST_CASE("PlaceChunk: a fractional step samples the maps in metres")
 {
 	//Height rises 0.001 per metre along x: bilinear sampling gives it exactly at any step
