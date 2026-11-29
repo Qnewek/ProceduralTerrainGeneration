@@ -68,6 +68,7 @@ private:
 	//Vegetation on the chunks; the models belong to the application
 	VegetationLayer vegetationLayer;
 	VegetationModels* vegetationModels = nullptr;
+	uint64_t plantModelsListVersion = 0;	//VegetationModels::ListVersion the biome editor lists the models of
 	//Grass near the camera; grows on the materials of the application
 	GrassLayer grass;
 	//Sea, rivers and lakes; shared with the Imported map mode (AppServices)
@@ -176,6 +177,7 @@ private:
 	struct ErodedPlants {
 		std::vector<vegetation::Instance> instances;
 		uint64_t version = 0;
+		uint64_t listVersion = 0;	//VegetationModels::ListVersion of the models placed
 		double ms = 0.0;
 		std::string error;
 	};

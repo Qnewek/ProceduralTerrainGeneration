@@ -111,6 +111,8 @@ ProceduralTerrainGenerator/
       Sculpt.*                   pędzle (podnieś, obniż, wygładź, spłaszcz, szum) na CPU = wzorzec `sculpt_compute.shader`, zanik, rzut kursora na teksel mapy (głębia → teksel)
       CameraMath.*               matematyka kamery edytora: rozglądanie, orbita wokół punktu (punkt zostaje w tym samym miejscu widoku), przesuwanie, jednostki na piksel
       GenerationJob.h            jedno zadanie generacji w tle (std::async + TryTake)
+      ModelSets.*                zestawy modeli roślinności (domyślny + sets/<id>/set.json), modele zastępcze (aliasy nazw), ścieżki źródeł/cache/eksportu,
+                                 plik wybranych zestawów settings/assets.json — bez GL, pod testy
       LandStats.*                udział wody i masy lądu (flood fill) z rzadkiej próbki świata (GpuHeightGenerator::SampleTerrain); „Land statistics” w zakładce Terrain i sekcja land: w --gpu-check
       Hydrology.*                sieć rzek regionu (metoda REGION): priority-flood, spływ D8, akumulacja, jeziora, biegi rzek → siatki dla RiverMap;
                                  `ComputeOnMap` = sieć całej mapy w metrach (Imported map)
@@ -338,6 +340,16 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   `VegetationModels` wczytuje je w tle (wątki, bez GL) i instaluje w `Update` na wątku GL; LOD-y budowane przy pierwszym wczytaniu (`vegetation::BuildLods`) i trzymane
   w `res/vegetation/cache/` — zmiana algorytmu LOD-ów lub formatu wymaga podbicia `cacheVersion` w `VegetationMesh.cpp`, inaczej zostaną stare. Modele są w metrach
   (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG).
+  Zestawy modeli (`ModelSets.*`, `ptg_config`, testy): zestaw domyślny = `vegetation_models.json` (+ opcjonalny `vegetation_models.user.json` dopisywany do niego),
+  inne = `res/vegetation/sets/<id>/set.json` z modelami w `sets/<id>/models/` (poza gitem); pole `scale` na model, `fallback` {rodzaj → nazwa} = model zastępczy.
+  Wszystko wskazuje modele po nazwie (biomy, presety, palety `.ptgmap`, manifest), więc format plików się nie zmienia: nazwa, której aktywny zestaw nie ma, idzie
+  do zastępcy swojego rodzaju (`ModelInfo::aliases` / `vegexport::Model::aliases`, rodzaj nazwy z wszystkich zestawów — `KnownKinds`; najpierw prawdziwe nazwy,
+  potem aliasy). Przełączanie w locie (combo „Model set” w zakładce Vegetation, wybór w `settings/assets.json` = `modelsets::settingsFile`, czytany przy starcie
+  w `AppServices`): `VegetationModels::SwitchSet` zwalnia modele i kolejkuje nowe (zadania wątków niosą kopie ścieżek, wyniki starej listy odrzucane), podbija
+  `ListVersion` — `VegetationLayer::DropOldList` kasuje wtedy wszystkie instancje (zestaw „extra” pamięta wersję listy, z którą powstał), a tryby przesadzają rośliny
+  i odświeżają nazwy w edytorach biomów. Cache i plik eksportu zestawu innego niż domyślny: `cache/<id>/<asset>.mesh`, `vegetation/<id>_<asset>.glb`.
+  `vegetation::LoadOrBuild` = jedyna droga cache albo glTF → LOD-y (aplikacja i eksport). Obrazy osadzone w glTF/GLB (data URI, bufferView) są wypakowywane
+  raz do `<folder modelu>/ptg_textures/`. `Material::baseColor` (`baseColorFactor`) mnoży albedo w shaderze (uniform `baseColor`); materiał bez tekstury = biel × kolor.
   Prymityw bez `TEXCOORD_0` dostaje UV cylindryczne (`CylinderUvs`; stałe UV = rama tangentów z pochodnych NaN = czarny). Wariant ma `sinkPerSlope`
   (największy promień dolnych 10% modelu, metry): `PlaceChunk` obniża instancję o to · skala · gradient, żeby podstawa nie wisiała nad zboczem — gradient w jednostkach
   `PlacementSettings::gradientUnitsPerMetre` (świat: 4, nachylenie z wysokości mapy w metrach: 1); `ModelInfo` / `vegexport::Model` niosą to z `SinksOf`.

@@ -94,15 +94,7 @@ int MapVegetationController::ReadyModels() const
 
 std::vector<vegexport::Model> MapVegetationController::PlantModels() const
 {
-	std::vector<vegexport::Model> list;
-	if (models) {
-		for (const VegetationModels::Model& m : models->GetModels()) {
-			const bool ready = m.state == VegetationModels::State::READY && !m.variants.empty();
-			list.push_back({ m.name, m.kind, m.asset, ready ? static_cast<int>(m.variants.size()) : 0, models->SourceFile(m), m.lodTargets,
-				models->CacheFile(m), vegetation::SinksOf(m.variants) });
-		}
-	}
-	return list;
+	return models ? models->ExportModels() : std::vector<vegexport::Model>{};
 }
 
 glm::vec2 MapVegetationController::PlantTexelZero(const TerrainView& view) const
@@ -150,6 +142,12 @@ void MapVegetationController::Update(const HeightField& map, double pixelMetresX
 	const mapbiomes::Settings& biomeSettings, bool riversOn, bool riversCurrent,
 	const std::shared_ptr<const hydrology::MapRivers>& riverNetwork, const TerrainView& view)
 {
+	//Another model set: the layers drop the old instances themselves, both sets are placed again with the new models
+	if (models && models->ListVersion() != plantListVersion) {
+		plantListVersion = models->ListVersion();
+		OnDependenciesChanged();
+		placedUploadStale = true;
+	}
 	if (std::optional<PlantResult> result = job.TryTake()) {
 		cancel.reset();
 		if (result->version != version || !On(biomesOn)) {
@@ -162,7 +160,8 @@ void MapVegetationController::Update(const HeightField& map, double pixelMetresX
 			plantStatusIsError = true;
 		}
 		else {
-			vegetation.SetExtraInstances(result->instances);
+			//Started with this version, so with the current list (a new list changes the version)
+			vegetation.SetExtraInstances(result->instances, plantListVersion);
 			plantKept = result->kept;
 			plantCount = result->count;
 			plantMs = result->ms;
@@ -264,7 +263,7 @@ void MapVegetationController::UploadPlacedPlants(const HeightField& map, double 
 	}
 	const float pixel = static_cast<float>(pixelMetresX);
 	const std::vector<vegexport::Placed> placed = placedplants::ToPlaced(placedPlants, map, metresPerUnit, pixel, PlantModels());
-	placedLayer.SetExtraInstances(vegexport::ToAppInstances(placed, PlantTexelZero(view), metresPerUnit, pixel));
+	placedLayer.SetExtraInstances(vegexport::ToAppInstances(placed, PlantTexelZero(view), metresPerUnit, pixel), models->ListVersion());
 }
 
 void MapVegetationController::UpdateBrush(bool pressed, bool held, bool invert, std::optional<glm::vec2> hoverTexel, bool brushOn,

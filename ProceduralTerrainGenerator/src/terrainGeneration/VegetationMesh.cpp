@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -17,11 +18,13 @@
 #include <meshoptimizer.h>
 #include "stb_image.h"
 
+#include "FileIO.h"
+
 namespace vegetation
 {
 	namespace {
 		//Bumped whenever the cache layout or the way levels are built changes, so old caches are rebuilt
-		constexpr uint32_t cacheVersion = 7;
+		constexpr uint32_t cacheVersion = 8;
 		constexpr char cacheMagic[4] = { 'P', 'T', 'G', 'V' };
 		//Relative error allowed when collapsing edges (meshoptimizer: a part of the mesh extent)
 		constexpr float surfaceError = 0.05f;
@@ -47,15 +50,65 @@ namespace vegetation
 			return text;
 		}
 
-		//Uri of the image of a texture view, empty if none
-		std::string ImageUri(const cgltf_texture_view& view)
+		//Folder (next to the model file) of the images stored inside model files
+		constexpr const char* extractedFolder = "ptg_textures";
+
+		//Path of the image of a texture view relative to the model folder, empty if none. An image stored in the file (a data URI,
+		//a buffer view of a .glb) is written once to extractedFolder/<folder name>_image<n>.<png|jpg>: the folder name keeps the names
+		//apart when the export copies the textures of many models into one folder
+		std::string ImagePath(const cgltf_options& options, const cgltf_data& data, const cgltf_texture_view& view, const std::filesystem::path& folder)
 		{
-			if (!view.texture || !view.texture->image || !view.texture->image->uri) {
+			if (!view.texture || !view.texture->image) {
 				return {};
 			}
-			std::string uri = view.texture->image->uri;
-			cgltf_decode_uri(uri.data());
-			return std::string(uri.c_str());
+			const cgltf_image& image = *view.texture->image;
+			const bool dataUri = image.uri && std::strncmp(image.uri, "data:", 5) == 0;
+			if (image.uri && !dataUri) {
+				std::string uri = image.uri;
+				cgltf_decode_uri(uri.data());
+				return std::string(uri.c_str());
+			}
+			std::string mime = image.mime_type ? image.mime_type : "";
+			const unsigned char* bytes = nullptr;
+			size_t size = 0;
+			void* decoded = nullptr;
+			if (dataUri) {
+				const char* comma = std::strchr(image.uri, ',');
+				const char* base64 = std::strstr(image.uri, ";base64,");
+				if (!comma || !base64 || base64 + 7 != comma) {
+					return {};
+				}
+				if (mime.empty()) {
+					mime.assign(image.uri + 5, static_cast<size_t>(base64 - (image.uri + 5)));
+				}
+				const char* text = comma + 1;
+				const size_t length = std::strlen(text);
+				const size_t padding = (length > 0 && text[length - 1] == '=' ? 1 : 0) + (length > 1 && text[length - 2] == '=' ? 1 : 0);
+				size = length / 4 * 3 - std::min(padding, length / 4 * 3);
+				if (size == 0 || cgltf_load_buffer_base64(&options, size, text, &decoded) != cgltf_result_success) {
+					return {};
+				}
+				bytes = static_cast<const unsigned char*>(decoded);
+			}
+			else if (image.buffer_view) {
+				bytes = cgltf_buffer_view_data(image.buffer_view);
+				size = image.buffer_view->size;
+			}
+			std::string name;
+			if (bytes && size > 0) {
+				const std::string extension = mime == "image/jpeg" || mime == "image/jpg" ? ".jpg" : ".png";
+				name = std::string(extractedFolder) + "/" + folder.filename().string() + "_image" + std::to_string(&image - data.images) + extension;
+				const std::filesystem::path file = folder / name;
+				std::error_code ec;
+				const bool present = std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) == size;
+				std::string error;
+				if (!present && !WriteFileAtomic(file, bytes, size, error)) {
+					name.clear();
+				}
+			}
+			//Allocated by cgltf with the default allocator of the default options (malloc)
+			std::free(decoded);
+			return name;
 		}
 
 		//Normals of vertices [firstVertex, end) from triangles [firstIndex, end) of the indices (one primitive; earlier ones keep theirs)
@@ -560,9 +613,13 @@ namespace vegetation
 			const cgltf_material& source = data->materials[m];
 			Material material;
 			material.name = source.name ? source.name : "material " + std::to_string(m);
-			material.albedo = ImageUri(source.pbr_metallic_roughness.base_color_texture);
-			material.normal = ImageUri(source.normal_texture);
-			material.arm = ImageUri(source.pbr_metallic_roughness.metallic_roughness_texture);
+			material.albedo = ImagePath(options, *data, source.pbr_metallic_roughness.base_color_texture, folder);
+			material.normal = ImagePath(options, *data, source.normal_texture, folder);
+			material.arm = ImagePath(options, *data, source.pbr_metallic_roughness.metallic_roughness_texture, folder);
+			if (source.has_pbr_metallic_roughness) {
+				const cgltf_float* factor = source.pbr_metallic_roughness.base_color_factor;
+				material.baseColor = glm::vec4(factor[0], factor[1], factor[2], factor[3]);
+			}
 			material.alphaTest = source.alpha_mode != cgltf_alpha_mode_opaque;
 			//The JPEG textures have no alpha; Poly Haven keeps it in a map named like the albedo with "_alpha_" for "_diff_"
 			const size_t diff = material.albedo.rfind("_diff_");
@@ -699,6 +756,15 @@ namespace vegetation
 			}
 		}
 		return true;
+	}
+
+	void ScaleModel(SourceModel& model, float scale)
+	{
+		for (SourcePart& part : model.parts) {
+			for (Vertex& v : part.vertices) {
+				v.position *= scale;
+			}
+		}
 	}
 
 	void MoveBaseToOrigin(SourceModel& model)
@@ -1029,6 +1095,7 @@ namespace vegetation
 				WriteString(out, m.alpha);
 				Write(out, static_cast<uint8_t>(m.alphaTest));
 				Write(out, static_cast<uint8_t>(m.foliage));
+				Write(out, m.baseColor);
 			}
 			Write(out, static_cast<uint32_t>(mesh.variants.size()));
 			for (const Variant& variant : mesh.variants) {
@@ -1083,7 +1150,7 @@ namespace vegetation
 			Material m;
 			uint8_t alphaTest = 0, foliage = 0;
 			if (!ReadString(in, m.name) || !ReadString(in, m.albedo) || !ReadString(in, m.normal) || !ReadString(in, m.arm)
-				|| !ReadString(in, m.alpha) || !Read(in, alphaTest) || !Read(in, foliage)) {
+				|| !ReadString(in, m.alpha) || !Read(in, alphaTest) || !Read(in, foliage) || !Read(in, m.baseColor)) {
 				return false;
 			}
 			m.alphaTest = alphaTest != 0;
@@ -1143,14 +1210,14 @@ namespace vegetation
 		}
 	}
 
-	uint64_t CacheKey(const std::filesystem::path& folder, const std::vector<uint32_t>& targets)
+	uint64_t CacheKey(const std::filesystem::path& folder, const std::vector<uint32_t>& targets, float scale)
 	{
 		uint64_t hash = 14695981039346656037ull;
 		std::vector<std::filesystem::path> files;
 		std::error_code error;
 		for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
 			const std::string extension = entry.path().extension().string();
-			if (entry.is_regular_file() && (extension == ".gltf" || extension == ".bin")) {
+			if (entry.is_regular_file() && (extension == ".gltf" || extension == ".glb" || extension == ".bin")) {
 				files.push_back(entry.path());
 			}
 		}
@@ -1164,6 +1231,44 @@ namespace vegetation
 			HashBytes(hash, &time, sizeof(time));
 		}
 		HashBytes(hash, targets.data(), targets.size() * sizeof(uint32_t));
+		HashBytes(hash, &scale, sizeof(scale));
 		return hash;
+	}
+
+	bool LoadOrBuild(const std::filesystem::path& source, const std::filesystem::path& cache, const std::vector<uint32_t>& targets, float scale,
+		ModelMesh& mesh, bool& fromCache, std::string& error, bool writeCache)
+	{
+		fromCache = false;
+		if (!std::filesystem::exists(source)) {
+			error = "missing " + source.string();
+			return false;
+		}
+		const uint64_t key = CacheKey(source.parent_path(), targets, scale);
+		if (!cache.empty() && !targets.empty() && LoadCache(cache, mesh, key)) {
+			fromCache = true;
+			return true;
+		}
+		std::vector<Material> materials;
+		std::vector<SourceModel> variants;
+		if (!LoadGltf(source, materials, variants, error)) {
+			return false;
+		}
+		size_t largest = 0;
+		for (SourceModel& variant : variants) {
+			ScaleModel(variant, scale);
+			MoveBaseToOrigin(variant);
+			largest = std::max(largest, variant.TriangleCount());
+		}
+		//Without targets one level as large as the largest variant, which copies the source
+		std::vector<uint32_t> levels = targets;
+		if (levels.empty()) {
+			levels.push_back(static_cast<uint32_t>(std::min<size_t>(largest, UINT32_MAX)));
+		}
+		mesh = BuildLods(materials, variants, levels);
+		if (writeCache && !cache.empty() && !targets.empty() && !SaveCache(cache, mesh, key)) {
+			//Only slower next time
+			error = "cannot write " + cache.string();
+		}
+		return true;
 	}
 }

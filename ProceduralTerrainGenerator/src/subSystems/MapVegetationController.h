@@ -126,6 +126,7 @@ private:
 	//Plants of the biome table and ready models the last placement started with; a change places again
 	std::vector<std::vector<biome::Plant>> placedTablePlants;
 	int placedReadyModels = -1;
+	uint64_t plantListVersion = 0;					//VegetationModels::ListVersion both sets were placed with
 	vegexport::Kept plantKept = vegexport::Kept::ALL;
 	size_t plantCount = 0;
 	double plantMs = 0.0;

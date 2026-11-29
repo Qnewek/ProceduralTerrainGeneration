@@ -125,9 +125,15 @@ namespace vegetation
 
 	PreparedPlants PreparePlants(const std::vector<std::vector<biome::Plant>>& plants, const std::vector<ModelInfo>& models)
 	{
+		//Real names first, so an alias never replaces a model of that name; then the first model listing an alias
 		std::unordered_map<std::string, int> modelOfName;
 		for (int i = 0; i < static_cast<int>(models.size()); i++) {
 			modelOfName.emplace(models[i].name, i);
+		}
+		for (int i = 0; i < static_cast<int>(models.size()); i++) {
+			for (const std::string& alias : models[i].aliases) {
+				modelOfName.emplace(alias, i);
+			}
 		}
 		PreparedPlants plantsOf(plants.size());
 		for (size_t id = 0; id < plants.size(); id++) {

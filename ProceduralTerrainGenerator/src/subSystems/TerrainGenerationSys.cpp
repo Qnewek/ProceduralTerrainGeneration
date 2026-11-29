@@ -66,6 +66,10 @@ void TerrainGenerationSys::Update(RenderContext& context)
 	Camera& camera = context.camera;
 	gpu->PollMeasure(lastGenerationMs);
 	exporter.Update();
+	//Another model set (Vegetation tab): the biome editor lists its models
+	if (vegetationModels && vegetationModels->ListVersion() != plantModelsListVersion) {
+		SetVegetationModels(vegetationModels);
+	}
 	const bool leftInfinite = chunksShown && !infiniteGeneration;
 	chunksShown = infiniteGeneration;
 	if (leftInfinite) {
@@ -401,12 +405,14 @@ void TerrainGenerationSys::UpdateErosion()
 			std::cout << "[ERROR] Eroded plants placement failed: " << result->error << std::endl;
 		}
 		else if (eroded.shown && biomesGeneration && result->version == eroded.version) {
-			vegetationLayer.SetExtraInstances(result->instances);
+			vegetationLayer.SetExtraInstances(result->instances, result->listVersion);
 			eroded.plantsMs = result->ms;
 		}
 	}
-	//Density, models or plants changed: the plants of the copy follow, as the map's do
-	if (eroded.shown && biomesGeneration && vegetationLayer.SettingsVersion() != eroded.plantSettings) {
+	//Density, models or plants changed: the plants of the copy follow, as the map's do. Models still loading (another set): once they are
+	//all in, not again per model
+	if (eroded.shown && biomesGeneration && vegetationLayer.SettingsVersion() != eroded.plantSettings
+		&& (!vegetationModels || vegetationModels->LoadingCount() == 0)) {
 		eroded.plantSettings = vegetationLayer.SettingsVersion();
 		eroded.plantsWanted = true;
 	}
@@ -438,10 +444,13 @@ void TerrainGenerationSys::StartErodedPlants()
 		const glm::vec2 texelZero = view.GetWorldCorner() + glm::vec2(ErodedShift(), 0.0f) + 0.5f * TerrainView::worldUnitsPerTexel;
 		const float metresPerUnit = input.metresPerUnit;
 		const uint64_t version = eroded.version;
-		erodedPlantsJob.Start([copy = std::move(copy), surface = std::move(surface), ids = biomeMap, input = std::move(input), texelZero, metresPerUnit, version]() {
+		const uint64_t listVersion = vegetationModels->ListVersion();
+		erodedPlantsJob.Start([copy = std::move(copy), surface = std::move(surface), ids = biomeMap, input = std::move(input), texelZero, metresPerUnit, version,
+			listVersion]() {
 			const auto start = std::chrono::steady_clock::now();
 			ErodedPlants result;
 			result.version = version;
+			result.listVersion = listVersion;
 			try {
 				result.instances = vegexport::ToAppInstances(vegexport::PlaceMap(copy, surface, ids, input), texelZero, metresPerUnit);
 			}
@@ -474,11 +483,7 @@ vegexport::Input TerrainGenerationSys::VegetationExportInput() const
 	for (const biome::Biome& b : world.biomes.table) {
 		input.plants.push_back(b.plants);
 	}
-	for (const VegetationModels::Model& m : vegetationModels->GetModels()) {
-		const bool ready = m.state == VegetationModels::State::READY && !m.variants.empty();
-		input.models.push_back({ m.name, m.kind, m.asset, ready ? static_cast<int>(m.variants.size()) : 0, vegetationModels->SourceFile(m), m.lodTargets,
-			vegetationModels->CacheFile(m), vegetation::SinksOf(m.variants) });
-	}
+	input.models = vegetationModels->ExportModels();
 	input.settings.heightScale = renderSettings.heightScale;
 	input.settings.waterHeight = world.terrain.WaterHeight();
 	input.settings.density = vegetationLayer.GetDensity();
@@ -571,6 +576,7 @@ void TerrainGenerationSys::RequestTerrain()
 void TerrainGenerationSys::SetVegetationModels(VegetationModels* models)
 {
 	vegetationModels = models;
+	plantModelsListVersion = models ? models->ListVersion() : 0;
 	std::vector<BiomeEditor::PlantModel> names;
 	if (models) {
 		for (const VegetationModels::Model& m : models->GetModels()) {

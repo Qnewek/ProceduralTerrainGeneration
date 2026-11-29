@@ -873,6 +873,64 @@ oryginał tylko w pamięci i w projekcie („Wróć do oryginału”), plus Cofn
   (etykieta); „Send map” z niezapisanym projektem — Cancel / Discard / Save; płaski DEM 90 m i suwak Height scale; WorldCover defaults po
   edycji klasy; przybliżony widok 2D wielu roślin z pędzla; import paczki w Unity (rośliny znikają na odległości z aplikacji).
 
+### Zestawy modeli i tekstur (ustalenia 2026-11-29)
+
+**Cel (właściciel):** użytkownik wgrywa własne modele roślin/kamieni i własne tekstury terenu — pojedynczo do istniejącego zestawu albo cały
+nowy zestaw — i przełącza zestawy w aplikacji. Obecne 14 modeli Poly Haven i 11 materiałów zostają zestawami domyślnymi. Drugi, lżejszy zestaw
+sprawdza wgrywanie i daje tańszą opcję na słabszy sprzęt.
+**Status:** etap (1) wdrożony 2026-11-29 (zestawy modeli, loader z `scale`/`baseColorFactor`/obrazami osadzonymi, modele zastępcze, przełączanie w locie,
+combo „Model set”), czeka na sprawdzenie wyglądu przez właściciela; etapy (2)–(4) do wdrożenia.
+
+Stan wyjściowy (z analizy kodu):
+- Modele: biomy, presety, paleta roślin z pędzla w `.ptgmap`, eksport i importery wskazują model **po nazwie** (`PreparePlants`, `placedplants::ToPlaced`);
+  indeks modelu (`GpuInstance.data.z`) istnieje tylko w działającej aplikacji. Model nieznany / niegotowy = brak rośliny (`VegetationLayer::BuildTables`).
+  Lista modeli powstaje raz w `VegetationModels::Initialize`, wątki robocze czytają ją po indeksie.
+- Loader (`vegetation::LoadGltf`) zakłada układ Poly Haven: tekstury tylko jako pliki (`ImageUri` = `image->uri`, osadzone w `.glb` / `data:` nie
+  działają), brak `baseColorFactor` (modele low-poly kolorowane samym kolorem materiału wyjdą szare), brak skali (zakłada metry), alpha
+  `_diff_` → `_alpha_` albo kanał A albedo PNG. `CacheKey` liczy tylko `.gltf`/`.bin`, cache i plik w eksporcie nazwane po `asset` (kolizje między zestawami).
+  Progi LOD z `lodTriangles` według `kind` (drzewo 150k/30k/6k) — dla low-poly do nadpisania w zestawie. Eksport GLB już ma kolor bazowy (`meshfile::Material::color`).
+- Materiały: biomy wskazują materiał **po numerze** (pozycja w `terrain_materials.json`; tak też presety, splat, dno rzek, projekty, manifest).
+  Limit 16 (`TerrainMaterials::maxMaterials` = `biome::maxMaterials` = `MAX_MATERIALS`). Pliki materiału mają stałe nazwy (`albedo.jpg`, `height.jpg`,
+  `normal.jpg`, `roughness.jpg`, `ao.jpg`), wszystkie warstwy tablicy jeden rozmiar — materiał o innym rozmiarze niż pierwszy dostaje dziś płaski kolor.
+
+Decyzje:
+1. **Modele — zestaw zastępuje listę, łączy się po nazwie.** Lista modeli = modele aktywnego zestawu. Ta sama nazwa co w domyślnym = podmiana
+   pod tą samą rolą (biomy bez zmian); nowa nazwa = nowy model do wyboru w edytorze biomów. Bez zmian formatów presetów, projektów i manifestu.
+2. **Zastępstwo modeli — jeden model zastępczy na rodzaj** (tree / shrub / rock) w każdym zestawie, także domyślnym (`fallback` w JSON zestawu).
+   Nazwa, której aktywny zestaw nie ma, dostaje model zastępczy swojego rodzaju; rodzaj brany z JSON-ów wszystkich zestawów (najpierw domyślnego),
+   nazwa nieznana nigdzie = brak rośliny jak dziś. Odrzucone: jeden zastępczy na zestaw (drzewo zamiast paproci na siatce 4 m = gęsty las)
+   i jeden na biom (nowe pole presetów, nie rozwiązuje rodzaju).
+3. **Materiały — każdy zestaw ma własną listę** (≤ 16), numer = pozycja w liście zestawu, biomy dalej zapisują numery (bez zmiany formatów). Numer 12
+   w dwóch zestawach może znaczyć co innego — wtedy użytkownik sam przepina materiały biomu w edytorze. Numer spoza listy aktywnego zestawu rysuje
+   **materiał zastępczy zestawu** (`fallback` w JSON). Odrzucone: zestaw tylko podmieniający tekstury po nazwie z wspólną listą.
+4. **Przełączanie w locie** (oba rodzaje): combo zestawu w zakładce Vegetation (modele) i Materials (tekstury). Zmiana modeli zwalnia modele na GPU,
+   wczytuje nowe i rozmieszcza rośliny od nowa (obie warstwy: TerrainGen i Imported map), sprząta podgląd, kolejkę impostorów i listę w edytorze biomów.
+   Zmiana tekstur przebudowuje tablice tekstur i UBO; splat i biomy zostają. Aktywne zestawy nie są częścią presetu ani projektu (to sprawa sprzętu) —
+   zapisywane w pliku ustawień poza gitem.
+5. **Dodawanie przez UI:** pojedynczy model / materiał do aktywnego zestawu i cały nowy zestaw z folderu. Model: okno pliku → kopia do folderu zestawu
+   → formularz (nazwa, kind, skala) z istniejącym podglądem; od razu dopisany i wczytany. Materiał: wybór plików map (albedo wymagane) → kopia z
+   normalizacją nazw. Nowy zestaw: folder → każdy model / podfolder materiału jako wpis w tabeli do uzupełnienia. Dodatki do zestawów domyślnych idą do
+   osobnych plików `*.user.json` (poza gitem), żeby nie zmieniać plików z repo.
+6. **Loader modeli:** obrazy osadzone wypakowane do plików w folderze modelu przy pierwszym wczytaniu (dalej, łącznie z eksportem, bez zmian),
+   `baseColorFactor` w `vegetation::Material` (cache, shader, eksport; podbicie `cacheVersion`), `scale` na wpis, `CacheKey` z `.glb` i skalą,
+   cache i plik eksportu z prefiksem zestawu (domyślny bez prefiksu — importery i testy bez zmian), progi LOD na zestaw.
+7. **Loader tekstur:** warstwy przeskalowane do rozmiaru zestawu (`resolution` w JSON, domyślnie rozmiar pierwszego materiału) zamiast płaskiego koloru.
+
+Decyzje wykonawcze (do poprawienia przez właściciela):
+- Zestawy domyślne zostają, gdzie są (`vegetation_models.json` + `models/`, `terrain_materials.json` + `terrain/`), więc `fetch_models.py` /
+  `fetch_textures.py` działają jak dziś. Pozostałe: `res/vegetation/sets/<nazwa>/set.json` (format jak `vegetation_models.json` + `fallback`, `scale`)
+  i `res/textures/sets/<nazwa>/set.json` (format jak `terrain_materials.json` + `fallback`, `resolution`), foldery assetów obok.
+- Aktywne zestawy: `settings/assets.json` względem katalogu roboczego (jak `presets/`), do `.gitignore`. Brak pliku lub nieznany zestaw = domyślny.
+- Zastępcze w zestawach domyślnych: tree = „Deciduous tree”, shrub = „Shrub”, rock = „Rock”; materiał = „Grass”.
+- Rozwiązywanie nazw i zastępstw, odczyt i zapis JSON zestawów jako kod bez GL w `ptg_core` (testy jednostkowe).
+
+Kolejność: (1) zestawy modeli + loader modeli + przełączanie, (2) zestawy tekstur + przeskalowanie + przełączanie, (3) dodawanie przez UI
+(modele, materiały, nowe zestawy), (4) lekki zestaw testowy.
+
+Poza zakresem: usuwanie modeli i zestawów z UI (ręcznie z dysku), kolory wierzchołków (`COLOR_0`), kompresja Draco, ostrzeżenia w edytorze biomów
+o brakujących modelach poza samym zastępstwem (do rozważenia później). Lekki zestaw testowy: CC0 (np. Kenney / Quaternius dla modeli, tekstury
+domyślne zmniejszone do 512 px) — źródło i sposób pobrania do ustalenia przy wdrożeniu.
+
 ---
 
 ## 5. Kolejność i status historyczny

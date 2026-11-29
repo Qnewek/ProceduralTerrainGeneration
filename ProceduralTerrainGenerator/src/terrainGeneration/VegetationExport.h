@@ -39,6 +39,8 @@ namespace vegexport {
 		std::vector<uint32_t> lodTargets{};	//triangles of its levels of detail, as the app builds them; empty = the source mesh only
 		std::filesystem::path cache{};		//the app's cache of those levels (vegetation::SaveCache); empty or stale = built again
 		std::vector<float> sinkPerSlope{};	//per variant, as loaded by the app (vegetation::Variant::sinkPerSlope)
+		float scale = 1.0f;					//of its model set entry (modelsets::Entry::scale)
+		std::vector<std::string> aliases{};	//names of models of other sets this model stands in for (vegetation::ModelInfo::aliases)
 	};
 
 	//A plant in metres, axes of the pack: position = where the base of the model stands on the terrain

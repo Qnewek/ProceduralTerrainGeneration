@@ -18,10 +18,12 @@ namespace vegetation
 		glm::vec2 uv = glm::vec2(0.0f);
 	};
 
-	//Material of a model; texture paths are relative to the folder of the model file, empty = none
+	//Material of a model; texture paths are relative to the folder of the model file, empty = none. Images stored inside the file
+	//(a data URI, a buffer view of a .glb) are written once to ptg_textures/<folder name>_image<n>.<png|jpg> next to it and named so
 	struct Material {
 		std::string name{};
 		std::string albedo{}, normal{}, arm{}, alpha{};	//arm = ambient occlusion, roughness, metalness in R, G, B (glTF)
+		glm::vec4 baseColor = glm::vec4(1.0f);			//glTF baseColorFactor (linear RGBA), multiplies the albedo map (white without one)
 		bool alphaTest = false;		//cut out where the alpha map is below one half
 		bool foliage = false;		//simplified by dropping cards instead of collapsing edges
 	};
@@ -81,6 +83,8 @@ namespace vegetation
 
 	//Moves the model so it stands on the origin: lowest point at y = 0, the middle of its lowest part (trunk) at x = z = 0
 	void MoveBaseToOrigin(SourceModel& model);
+	//Multiplies every position by scale (uniform, so normals stay)
+	void ScaleModel(SourceModel& model, float scale);
 
 	//How far (metres) a model standing on its axis (x = z = 0) must sink per unit of slope (rise over run) so that its base shows no gap
 	//on a slope that it would not show on flat ground: ground r metres downhill lies r * slope lower, so the sink is slope times the largest
@@ -105,11 +109,19 @@ namespace vegetation
 	ModelMesh BuildLods(const std::vector<Material>& materials, const std::vector<SourceModel>& variants, const std::vector<uint32_t>& targetTriangles);
 	constexpr float foliageShare = 0.6f;
 
-	//Key of the cache of a model: the names, sizes and times of the .gltf and .bin files in its folder and the targets of its levels,
-	//so any change rebuilds it
-	uint64_t CacheKey(const std::filesystem::path& folder, const std::vector<uint32_t>& targets);
+	//Key of the cache of a model: the names, sizes and times of the .gltf, .glb and .bin files in its folder, the targets of its levels
+	//and its scale, so any change rebuilds it
+	uint64_t CacheKey(const std::filesystem::path& folder, const std::vector<uint32_t>& targets, float scale = 1.0f);
 	//Cache of a ModelMesh on disk. key identifies the source and the settings it was built with
 	bool SaveCache(const std::filesystem::path& file, const ModelMesh& mesh, uint64_t key);
 	//@return false if the file is missing, damaged, of another format version or built for another key
 	bool LoadCache(const std::filesystem::path& file, ModelMesh& mesh, uint64_t key);
+
+	//The levels of detail of a model file: from its cache (CacheKey of the file's folder, targets and scale), else LoadGltf, ScaleModel,
+	//MoveBaseToOrigin and BuildLods, then saved to the cache when writeCache. Empty targets = one level as large as the largest variant
+	//(the source mesh); an empty cache path = no cache
+	//@param fromCache - true if the cache was read
+	//@return false and error if the file cannot be read
+	bool LoadOrBuild(const std::filesystem::path& source, const std::filesystem::path& cache, const std::vector<uint32_t>& targets, float scale,
+		ModelMesh& mesh, bool& fromCache, std::string& error, bool writeCache = true);
 }

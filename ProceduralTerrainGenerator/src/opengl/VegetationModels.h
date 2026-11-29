@@ -1,6 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -11,16 +15,20 @@
 #include <GL/glew.h>
 
 #include "FrameUniforms.h"
+#include "ModelSets.h"
 #include "Shader.h"
+#include "VegetationExport.h"
 #include "VegetationMesh.h"
 
 class Camera;
 class LightSource;
 
-//Vegetation and rock models listed in res/vegetation/vegetation_models.json, ready to draw with instancing.
-//Loading runs on worker threads: a model comes from its cache in res/vegetation/cache/ or from its glTF file
-//(downloaded by tools/fetch_models.py), whose levels of detail are then built and cached. Update installs finished
-//models on the GL thread. Each model has one vertex and index buffer with all its levels and one pair of textures per material:
+//Vegetation and rock models of the active model set (modelsets: the default set is res/vegetation/vegetation_models.json), ready to
+//draw with instancing. The set can be switched at runtime (SwitchSet): the list is replaced and ListVersion grows, so whoever keeps
+//model indices (placed instances) drops them. Loading runs on worker threads from a queue of jobs (copies of what a model needs):
+//a model comes from its cache in res/vegetation/cache/ or from its glTF file (default set: downloaded by tools/fetch_models.py),
+//whose levels of detail are then built and cached. Update installs finished models of the current list on the GL thread.
+//Each model has one vertex and index buffer with all its levels and one pair of textures per material:
 //	albedo: RGB = albedo, A = alpha (255 without an alpha map)
 //	detail: RG = normal XY (OpenGL convention), B = roughness, A = ambient occlusion
 class VegetationModels
@@ -41,6 +49,10 @@ public:
 		std::string asset;
 		std::string kind;
 		std::vector<uint32_t> lodTargets;
+		float scale = 1.0f;						//modelsets::Entry::scale
+		std::vector<std::string> aliases;		//names of models of other sets it stands in for (modelsets::StandInAliases)
+		std::string exportAsset;				//name of its file in the export pack (modelsets::ExportAsset)
+		std::filesystem::path source, cache;	//glTF file and cache of its levels (modelsets::SourceFile / CacheFile)
 		State state = State::LOADING;
 		std::string error;
 		//Of the mesh, without its vertices and indices (they live in the buffers)
@@ -71,14 +83,24 @@ public:
 	VegetationModels(const VegetationModels&) = delete;
 	VegetationModels& operator=(const VegetationModels&) = delete;
 
-	//Reads the model list and starts loading in the background
-	//@param resourceDir - res/vegetation (with vegetation_models.json, models/ and cache/)
-	//@return false if the list cannot be read
-	bool Initialize(const std::string& resourceDir);
+	//Reads the model list of a set and starts loading in the background; a set that cannot be read falls back to the default set
+	//@param resourceDir - res/vegetation (with vegetation_models.json, models/, sets/ and cache/)
+	//@return false if no list can be read
+	bool Initialize(const std::string& resourceDir, const std::string& setId = modelsets::defaultId);
+	//Replaces the list by the models of another set (GL thread): the models of the old list are released and the new ones load
+	//@return true if the set is active (also when it already was); false if it cannot be read (the active set stays)
+	bool SwitchSet(const std::string& setId, std::string& error);
+	const std::string& ActiveSet() const { return activeSet; }
+	//Sets in res/vegetation (modelsets::ListSets), read when called
+	std::vector<std::string> SetIds() const;
+	//Grows with every new list (Initialize, SwitchSet): model indices of an older list are invalid
+	uint64_t ListVersion() const { return listVersion; }
 	//glTF file of a model (it may be missing)
-	std::filesystem::path SourceFile(const Model& model) const;
-	//Cache of its levels of detail (vegetation::SaveCache with vegetation::CacheKey)
-	std::filesystem::path CacheFile(const Model& model) const;
+	std::filesystem::path SourceFile(const Model& model) const { return model.source; }
+	//Cache of its levels of detail (vegetation::LoadOrBuild)
+	std::filesystem::path CacheFile(const Model& model) const { return model.cache; }
+	//The models as placement and export know them: ready ones with their variants, the others with none
+	std::vector<vegexport::Model> ExportModels() const;
 	//Installs models whose loading finished and advances progressive impostor baking; call every frame on the GL thread
 	void Update();
 	bool ReloadShader();
@@ -132,6 +154,15 @@ private:
 	friend struct RenderPanels;
 
 	struct Loaded;
+	//What a worker needs to load one model, copied from the list (workers never read models)
+	struct LoadJob {
+		size_t index = 0;
+		uint64_t listVersion = 0;
+		std::filesystem::path source, cache;
+		std::vector<uint32_t> lodTargets;
+		float scale = 1.0f;
+		std::string missingHint;	//error shown when the source is missing
+	};
 	//Preview of the tab: what is selected and how it is turned, and the framebuffer it is rendered into
 	struct Preview {
 		GLuint framebuffer = 0, color = 0, depth = 0, instances = 0;
@@ -168,8 +199,12 @@ private:
 	};
 
 	//Runs on a worker: cache or glTF, then textures; no OpenGL here
-	Loaded Load(size_t index) const;
+	static Loaded Load(const LoadJob& job);
 	void Install(size_t index, Loaded& loaded);
+	//Fills the list from a set (stand-ins, paths), grows listVersion and queues the loading of every model
+	void BuildList(const modelsets::Set& set);
+	//Deletes the GL objects of every model and the impostors being baked
+	void ReleaseModels();
 	//Queues progressive impostor baking for an installed tree (completed across frames by StepImpostorBaking)
 	void EnqueueImpostorBake(size_t index);
 	void StepImpostorBaking(int maxViews = impostorViewsPerFrame);
@@ -192,13 +227,22 @@ private:
 	GLuint bakeFramebuffer = 0, bakeDepth = 0;
 	std::vector<BakeJob> bakeQueue;
 	uint64_t tablesVersion = 1;
+	std::string activeSet;
+	uint64_t listVersion = 0;
 
-	//Background loading: workers take the next model index and leave the result in finished
+	//Background loading: workers take jobs from the queue and leave the results (with the list version of the job) in finished
+	struct Finished {
+		size_t index = 0;
+		uint64_t listVersion = 0;
+		std::unique_ptr<Loaded> loaded;
+	};
 	std::vector<std::thread> workers;
-	std::atomic<size_t> nextJob = 0;
+	std::mutex jobsMutex;
+	std::condition_variable jobsReady;
+	std::deque<LoadJob> jobs;
 	std::atomic<bool> stopping = false;
 	std::mutex finishedMutex;
-	std::vector<std::pair<size_t, std::unique_ptr<Loaded>>> finished;
+	std::vector<Finished> finished;
 
 	std::unique_ptr<Preview> preview;
 	float normalStrength = 1.0f;

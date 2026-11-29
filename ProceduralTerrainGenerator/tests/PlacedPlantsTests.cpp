@@ -152,6 +152,21 @@ TEST_CASE("ToPlaced skips unknown and unloaded models")
 	CHECK(placed[0].layer == vegetation::Layer::TREES);
 }
 
+TEST_CASE("ToPlaced: palette names resolve through aliases")
+{
+	HeightField units(4, 4);
+	placedplants::Layer layer;
+	layer.palette = { "fir", "oak" };
+	layer.plants = { PlantAt(glm::vec2(1.0f), 0), PlantAt(glm::vec2(2.0f), 1) };
+	std::vector<vegexport::Model> models = { { "oak", "tree", "", 1, {}, {}, {} }, { "low tree", "tree", "", 2, {}, {}, {} } };
+	models[1].aliases = { "fir", "oak" };
+	const std::vector<vegexport::Placed> placed = placedplants::ToPlaced(layer, units, 1.0f, 1.0f, models);
+	REQUIRE(placed.size() == 2);
+	CHECK(placed[0].model == 1);
+	//A real name wins over an alias
+	CHECK(placed[1].model == 0);
+}
+
 TEST_CASE("ToPlaced skips plants outside the map")
 {
 	HeightField units(4, 4);
