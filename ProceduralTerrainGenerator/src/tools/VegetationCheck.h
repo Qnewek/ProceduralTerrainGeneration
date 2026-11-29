@@ -2,11 +2,17 @@
 
 #include <string>
 
+//Model and texture sets the tools load (--model-set, --texture-set); checked to exist before a tool runs
+struct ToolSets {
+	std::string models = "default";
+	std::string textures = "default";
+};
+
 //--vegetation-preview [folder]: loads all vegetation models (building their caches if needed) in a hidden window,
 //prints their triangle counts and load times and saves one picture per model to the folder (default: vegetation_preview):
 //its levels of detail side by side, shaded above and as wireframe below
 //@return 0 if every downloaded model loaded
-int RunVegetationPreview(const std::string& folder);
+int RunVegetationPreview(const std::string& folder, const ToolSets& sets);
 
 //--vegetation-bench [density] [eye height in m, default 30] [screenshot prefix, - = none] [view distance in m]: the default world with
 //biomes and vegetation in a hidden 1920 x 1080 window, the camera above a forest; once everything in range is generated and placed, prints
@@ -17,4 +23,4 @@ int RunVegetationPreview(const std::string& folder);
 //@param viewMetres - render distance and range of trees; 0 = the application's render distance and default range
 //@param sunElevation - degrees above the horizon (LightSource::SetElevation); 0 = the default sun
 //@return 0 if it ran
-int RunVegetationBench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation);
+int RunVegetationBench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation, const ToolSets& sets);

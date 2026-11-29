@@ -44,6 +44,7 @@ bool TerrainGenerationSys::Initialize(AppServices& _services) {
 	SetMaterialNames(services->MaterialNames());
 	SetVegetationModels(services->Vegetation());
 	terrainMaterials = services->Materials();
+	materialsListVersion = terrainMaterials ? terrainMaterials->ListVersion() : 0;
 	//OVERLAY holds the eroded copy of the terrain, drawn with the materials of the terrain
 	view.SetOverlaySplat(true);
 
@@ -69,6 +70,15 @@ void TerrainGenerationSys::Update(RenderContext& context)
 	//Another model set (Vegetation tab): the biome editor lists its models
 	if (vegetationModels && vegetationModels->ListVersion() != plantModelsListVersion) {
 		SetVegetationModels(vegetationModels);
+	}
+	//Another material set (Materials tab): its names in the editors, and the splat map again, since the generator maps the material
+	//numbers to the new list (AppServices::Update ran before)
+	if (terrainMaterials && terrainMaterials->ListVersion() != materialsListVersion) {
+		materialsListVersion = terrainMaterials->ListVersion();
+		SetMaterialNames(terrainMaterials->Names());
+		if (biomesGeneration) {
+			RequestBiomes();
+		}
 	}
 	const bool leftInfinite = chunksShown && !infiniteGeneration;
 	chunksShown = infiniteGeneration;

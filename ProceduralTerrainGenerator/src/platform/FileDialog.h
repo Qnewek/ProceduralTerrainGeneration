@@ -12,6 +12,10 @@
 //@return the chosen file, nothing if cancelled or failed
 std::optional<std::filesystem::path> OpenFileDialog(const wchar_t* filter, const std::filesystem::path& startFolder, std::string& error);
 
+//Native "choose folder" dialog (Windows), owned by the application window; blocks like OpenFileDialog
+//@return the chosen folder, nothing if cancelled or failed (error empty if cancelled)
+std::optional<std::filesystem::path> OpenFolderDialog(const std::filesystem::path& startFolder, std::string& error);
+
 //Native "save file" dialog (Windows); asks before replacing an existing file. Blocks like OpenFileDialog.
 //@param defaultExtension - added when the user types a name without one, without the dot (e.g. L"ptgmap")
 //@param suggestedName - file name shown first, UTF-8; may be empty

@@ -48,6 +48,8 @@ ProceduralTerrainGenerator/places/
 ProceduralTerrainGenerator/projects/
 ProceduralTerrainGenerator/exports/
 ProceduralTerrainGenerator/res/textures/terrain/
+ProceduralTerrainGenerator/res/textures/sets/
+ProceduralTerrainGenerator/res/textures/terrain_materials.user.json
 ProceduralTerrainGenerator/res/vegetation/models/
 ProceduralTerrainGenerator/res/vegetation/cache/
 ProceduralTerrainGenerator/res/vegetation/sets/

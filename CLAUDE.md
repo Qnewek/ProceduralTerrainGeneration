@@ -33,7 +33,8 @@ Plan napraw i rozwoju: `docs/ROADMAP.md` (ID zadań `B*`, `A*`, `F*` są tam zde
   Nie kładź tych DLL w `out/build` — aplikacja ruszy wtedy na CPU. Lokalnie llvmpipe: to samo w katalogu poza buildem, `GALLIUM_DRIVER=llvmpipe`.
 - Testy: `ctest --preset x64-release` (doctest, target `ptg_tests`, kod w `ProceduralTerrainGenerator/tests/`, `ptg_core` + `ptg_platform` + `telemetry/`).
   Presety `x64-*` pomijają testy z etykietą `gpu`; preset `x64-release-gpu` uruchamia `ptg_gpu_check --no-timings` i `ptg_veg_tools --vegetation-preview`.
-  Szczegóły doctesta: `out\build\x64-release\ptg_tests.exe`. Mapy testowe są niekwadratowe. Znany błąd = test z `doctest::should_fail()`
+  Szczegóły doctesta: `out\build\x64-release\ptg_tests.exe`. Pliki czytane przez testy: `tests/data/` (`PTG_TESTS_DIR`); `light_set.json` =
+  `light_set_json` z `terrain_materials.json` (pilnuje `tools/test_fetchers.py`) — zmiana listy materiałów wymaga nowej wersji tego pliku. Mapy testowe są niekwadratowe. Znany błąd = test z `doctest::should_fail()`
   i ID z ROADMAP; po naprawie błędu test zacznie zgłaszać niepowodzenie, wtedy usuń oznaczenie.
 - **Test generacji: `out\build\x64-release\ptg_gpu_check.exe`** (ukryte okno, potrzebny GPU z OpenGL 4.5; uruchamiaj po każdej
   zmianie shaderów generacji; narzędzia roślinności w `out\build\x64-release\ptg_veg_tools.exe`). Sprawdza: wartości skończone i w zakresie opcji (każda opcja, ridge, wyspy, metody terenu), determinizm i wpływ seeda,
@@ -111,8 +112,12 @@ ProceduralTerrainGenerator/
       Sculpt.*                   pędzle (podnieś, obniż, wygładź, spłaszcz, szum) na CPU = wzorzec `sculpt_compute.shader`, zanik, rzut kursora na teksel mapy (głębia → teksel)
       CameraMath.*               matematyka kamery edytora: rozglądanie, orbita wokół punktu (punkt zostaje w tym samym miejscu widoku), przesuwanie, jednostki na piksel
       GenerationJob.h            jedno zadanie generacji w tle (std::async + TryTake)
+      MaterialSets.*             zestawy materiałów terenu (domyślny + sets/<id>/set.json), materiał zastępczy dla numerów spoza listy (`Resolve`),
+                                 przeskalowanie map do rozmiaru warstwy (`ResampleImage`) — bez GL, pod testy
       ModelSets.*                zestawy modeli roślinności (domyślny + sets/<id>/set.json), modele zastępcze (aliasy nazw), ścieżki źródeł/cache/eksportu,
                                  plik wybranych zestawów settings/assets.json — bez GL, pod testy
+      AssetImport.*              dodawanie modeli i materiałów do zestawów (`ptg_mesh`, cgltf, testy): kopia glTF z plikami, do których się odwołuje,
+                                 rozpoznanie map po nazwach (ambientCG / Poly Haven), kopie map jako albedo/normal/…, dopisanie do listy zestawu, nowy zestaw z folderu
       LandStats.*                udział wody i masy lądu (flood fill) z rzadkiej próbki świata (GpuHeightGenerator::SampleTerrain); „Land statistics” w zakładce Terrain i sekcja land: w --gpu-check
       Hydrology.*                sieć rzek regionu (metoda REGION): priority-flood, spływ D8, akumulacja, jeziora, biegi rzek → siatki dla RiverMap;
                                  `ComputeOnMap` = sieć całej mapy w metrach (Imported map)
@@ -138,11 +143,13 @@ ProceduralTerrainGenerator/
       LightSource.*              słońce: światło kierunkowe (azymut, pora dnia = wysokość, cykl dnia), ambient, mgła (zamglenie wysokościowe + zanikanie na granicy)
     platform/                    warstwa platformowa (`ptg_platform` + dialogi okienkowe aplikacji)
       ResourceDir.*, PathUtf8.h  szukanie `res/` obok exe / roboczego / `PTG_RESOURCE_DIR`; konwersje UTF-8 dla `std::filesystem::path`
-      FileDialog.*               systemowe okna otwierania i zapisu pliku (tylko Windows, comdlg32); przy porcie na Linuksa do zastąpienia
+      FileDialog.*               systemowe okna otwierania i zapisu pliku oraz wyboru folderu (tylko Windows, comdlg32 + IFileOpenDialog); przy porcie na Linuksa do zastąpienia
     telemetry/                   pomiary wydajności (`FrameMetrics.*`, `RollingStats.h`, `FlightRecord.h`)
     tools/                       osobne programy narzędziowe GPU (`ptg_gpu_check`: `GpuCheckMain.cpp`, `GpuHeightCheck.*`; `ptg_veg_tools`: `VegetationToolsMain.cpp`, `VegetationCheck.*`, `VegetationBench.cpp`)
     ui/                          panele Dear ImGui / ImPlot i projekcja 2D/3D
       RenderPanels.*, MaterialsPanel.cpp, VegetationModelsPanel.cpp   sekcje ImGui dla klas `opengl/` i `scene/`
+      AssetImportPanel.*         sekcje „Add models” (zakładka Vegetation) i „Add materials” (Materials): formularz pojedynczego pliku, okna „New model set” /
+                                 „New texture set” z folderu; kopiowanie w tle (`GenerationJob`), potem `ReloadSet` aktywnego zestawu albo `SwitchSet` na nowy
       EditorCamera.*             sterowanie myszą jak w edytorach (prawy, Alt + lewy, środkowy, kółko)
       PresetPanel.*, PlacesPanel.*, PackPicker.*, WorldPresetsSection.h   sekcje zakładki Presets i pozycja mapy częściowej
       ErosionPanel.*, RiverSettingsPanel.*, SplineEditorPanel.*, NestedSplineEditor.*   panele ustawień i edytory splajnów
@@ -164,7 +171,8 @@ ProceduralTerrainGenerator/
                                  godot/addons/ptg_import (wtyczka Godot 4: kafle siatki glTF, shader materiałów, kolizja, woda, MultiMesh roślin), README.md;
                                  sprawdzenie Godota: tools/check_godot_import.bat na paczkach z testu „Engine sample packs” (tests/engine/godot_import_check.gd)
   res/textures/terrain_materials.json   lista materiałów (kolejność = id); same tekstury w res/textures/terrain/ (poza gitem)
-tools/fetch_textures.py          pobiera tekstury materiałów (CC0, Poly Haven / ambientCG), tylko biblioteka standardowa Pythona
+tools/fetch_textures.py          pobiera tekstury materiałów (CC0, Poly Haven / ambientCG), tylko biblioteka standardowa Pythona;
+                                 `--set light` = te same materiały w 1K do res/textures/sets/light/ z set.json (`resolution` 512) — lekki zestaw
 tools/fetch_models.py            pobiera modele roślinności i kamieni (CC0 glTF, Poly Haven) z mapami alpha liści
 CMakeLists.txt, CMakePresets.json, vcpkg.json   build; GLFW, GLEW, glm, ImGui, ImPlot, stb, libtiff (z zlib, tylko ptg_core i testy), zlib (projekty .ptgmap, ptg_core) z vcpkg
 .github/workflows/build.yml      CI (Windows x64 Debug/Release, build + testy jednostkowe)
@@ -333,13 +341,30 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
 - Teksturowanie (tryb TEXTURED): tekstury materiałów nie są w gicie — `python tools/fetch_textures.py` pobiera je do `res/textures/terrain/` (lista i id = kolejność
   w `res/textures/terrain_materials.json`). Limit 16 = `TerrainMaterials::maxMaterials` = `biome::maxMaterials` = `MAX_MATERIALS` w GLSL — zmiana wymaga wszystkich trzech.
   Brak tekstur nie jest błędem: warstwa tablicy dostaje `fallbackColor`. Biomy i presety zapisują id materiałów, nie nazwy, więc zmiana kolejności w JSON zmienia materiały biomów.
+  Zestawy materiałów (`MaterialSets.*`, `ptg_config`, testy): domyślny = `terrain_materials.json` (+ opcjonalny `terrain_materials.user.json`) z mapami w `terrain/`,
+  inne = `res/textures/sets/<id>/set.json` z folderami map w `sets/<id>/<asset>/` (poza gitem); każdy zestaw ma własną listę (≤ 16), `fallback` (nazwa, domyślnie
+  „Grass”) i opcjonalne `resolution`. Mapy `albedo|height|normal|roughness|ao` w `.jpg`/`.jpeg`/`.png` (`MapFile`), każda przeskalowana do rozmiaru warstwy
+  (`ResampleImage`: średnia obszaru przy zmniejszaniu, dwuliniowo z zawinięciem przy powiększaniu; rozmiar = `resolution` albo albedo pierwszego materiału).
+  Numer materiału spoza listy aktywnego zestawu = `fallback` — przemapowany przy wysyłaniu tabeli biomów i dna rzek na GPU (`GpuHeightGenerator::SetMaterials`
+  → `materialsets::Resolve`, ustawia `AppServices`), więc splat ma tylko numery aktywnej listy i jego odbiorcy (FS terenu, trawa, eksport) się nie zmieniają;
+  `ptg_gpu_check` (`materials: past the set = fallback`). Przełączanie (combo „Texture set” w zakładce Materials, wybór w `settings/assets.json`):
+  `TerrainMaterials::SwitchSet` czyta zestaw i dekoduje go w tle, `Update` (z `AppServices::Update`, co klatkę przed trybami) wgrywa nowe tablice i podbija
+  `ListVersion` — tryby odświeżają wtedy nazwy materiałów i raz przeliczają biomy (TerrainGen `RequestBiomes`, Imported map `biomesStale`).
+  Dodawanie z UI (`AssetImport.*` + `AssetImportPanel.*`): materiał = wybrane albedo, reszta map z tego samego folderu o tym samym rdzeniu nazwy (`MapsFor`:
+  bez słów map, rozmiaru `2k` i formatu; mapa normalnych GL wygrywa z DX, sama DX = ostrzeżenie), kopie jako `albedo|normal|roughness|ao|height.<ext>`
+  w `<folder zestawu>/<asset>/`, `fallbackColor` = `grassColor` = średni kolor albedo, `grass` = 0. Wpis trafia do `terrain_materials.user.json` (zestaw
+  domyślny — plik z repo się nie zmienia; ta sama nazwa podmienia materiał bazowy) albo `sets/<id>/set.json`; limit 16 liczony z całej listy, potem
+  `TerrainMaterials::ReloadSet`. Nowy zestaw z folderu: podfoldery (i sam folder) z albedo = wiersze, `WriteMaterialSet` (przy błędzie folder zestawu usunięty).
   Każdy biom ma do 4 warstw `biome::MaterialLayer`. Mapę udziałów materiałów (splat, RGBA8 × 4 warstwy) pisze `biome_compute.shader` razem z biomami; mieszanka i plamy to
   `biome::MixMaterials` (CPU, testy) = sumy w pętli `biome_compute.shader` + `finishMaterials` w `common/biomes.glsl` — jak reguły biomów, zmiana w obu. Bez biomów splat mapy nie ma (`useSplat = false`)
   i cały teren ma materiał wybrany w „Terrain materials”.
 - Roślinność (Faza 4): modele glTF z Poly Haven nie są w gicie — `python tools/fetch_models.py` pobiera je do `res/vegetation/models/` (lista w `res/vegetation/vegetation_models.json`).
   `VegetationModels` wczytuje je w tle (wątki, bez GL) i instaluje w `Update` na wątku GL; LOD-y budowane przy pierwszym wczytaniu (`vegetation::BuildLods`) i trzymane
   w `res/vegetation/cache/` — zmiana algorytmu LOD-ów lub formatu wymaga podbicia `cacheVersion` w `VegetationMesh.cpp`, inaczej zostaną stare. Modele są w metrach
-  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG).
+  (1 m = 4 jednostki świata), podstawa w początku układu; jeden plik = kilka wariantów. Jakość LOD-ów sprawdza `ptg_veg_tools --vegetation-preview [folder]` (PNG);
+  oba narzędzia `ptg_veg_tools` biorą `--model-set <id>` / `--texture-set <id>` (nieznany zestaw = błąd, nie cichy domyślny).
+  `LoadGltf` czyta plik do pamięci (`cgltf_parse`); scena wskazująca węzeł z rodzicem (Kenney / UniGLTF, niezgodne z glTF, cgltf: `invalid_gltf`)
+  dostaje korzenie tych węzłów (`RepairSceneRoots`) i plik jest parsowany ponownie. Lekki zestaw (Kenney Nature Kit + tekstury 1K): instrukcja w ROADMAP.
   Zestawy modeli (`ModelSets.*`, `ptg_config`, testy): zestaw domyślny = `vegetation_models.json` (+ opcjonalny `vegetation_models.user.json` dopisywany do niego),
   inne = `res/vegetation/sets/<id>/set.json` z modelami w `sets/<id>/models/` (poza gitem); pole `scale` na model, `fallback` {rodzaj → nazwa} = model zastępczy.
   Wszystko wskazuje modele po nazwie (biomy, presety, palety `.ptgmap`, manifest), więc format plików się nie zmienia: nazwa, której aktywny zestaw nie ma, idzie
@@ -348,6 +373,10 @@ Wartości szumów są w [-1, 1]. Konwencja indeksowania: `map[y * width + x]`.
   w `AppServices`): `VegetationModels::SwitchSet` zwalnia modele i kolejkuje nowe (zadania wątków niosą kopie ścieżek, wyniki starej listy odrzucane), podbija
   `ListVersion` — `VegetationLayer::DropOldList` kasuje wtedy wszystkie instancje (zestaw „extra” pamięta wersję listy, z którą powstał), a tryby przesadzają rośliny
   i odświeżają nazwy w edytorach biomów. Cache i plik eksportu zestawu innego niż domyślny: `cache/<id>/<asset>.mesh`, `vegetation/<id>_<asset>.glb`.
+  Dodawanie z UI (`AssetImport.*` + `AssetImportPanel.*`): `.glb` kopiowany sam, `.gltf` z buforami i obrazami z URI (dekodowane `%20`, podfoldery zachowane,
+  `..` i ścieżki bezwzględne odrzucane; przy błędzie folder modelu usunięty) do `<folder zestawu>/models/<asset>/<asset>.<ext>`; wpis do
+  `vegetation_models.user.json` (zestaw domyślny) albo `sets/<id>/set.json`, potem `VegetationModels::ReloadSet` + `SelectPreview`. Nowy zestaw z folderu:
+  `.gltf`/`.glb` z folderu i podfolderów = wiersze (nazwa, rodzaj, skala), zastępca na rodzaj, `lodTriangles` jak w zestawie domyślnym (`WriteModelSet`).
   `vegetation::LoadOrBuild` = jedyna droga cache albo glTF → LOD-y (aplikacja i eksport). Obrazy osadzone w glTF/GLB (data URI, bufferView) są wypakowywane
   raz do `<folder modelu>/ptg_textures/`. `Material::baseColor` (`baseColorFactor`) mnoży albedo w shaderze (uniform `baseColor`); materiał bez tekstury = biel × kolor.
   Prymityw bez `TEXCOORD_0` dostaje UV cylindryczne (`CylinderUvs`; stałe UV = rama tangentów z pochodnych NaN = czarny). Wariant ma `sinkPerSlope`

@@ -879,7 +879,49 @@ oryginał tylko w pamięci i w projekcie („Wróć do oryginału”), plus Cofn
 nowy zestaw — i przełącza zestawy w aplikacji. Obecne 14 modeli Poly Haven i 11 materiałów zostają zestawami domyślnymi. Drugi, lżejszy zestaw
 sprawdza wgrywanie i daje tańszą opcję na słabszy sprzęt.
 **Status:** etap (1) wdrożony 2026-11-29 (zestawy modeli, loader z `scale`/`baseColorFactor`/obrazami osadzonymi, modele zastępcze, przełączanie w locie,
-combo „Model set”), czeka na sprawdzenie wyglądu przez właściciela; etapy (2)–(4) do wdrożenia.
+combo „Model set”); etap (2) wdrożony 2026-11-29 (zestawy tekstur z własną listą i `fallback`, przeskalowanie map do `resolution`, przełączanie
+w tle, combo „Texture set”); etap (3) wdrożony 2026-11-29 (sekcje „Add models” / „Add materials”: pojedynczy model lub materiał do aktywnego
+zestawu, nowy zestaw z folderu — `AssetImport.*`, `AssetImportPanel.*`); etap (4) wdrożony 2026-11-29 (lekki zestaw: tekstury skryptem,
+modele Kenney przez UI — instrukcja niżej; loader przyjmuje sceny wskazujące węzły z rodzicem), czeka na sprawdzenie przez właściciela.
+
+**Lekki zestaw (etap 4, wybór właściciela: Kenney Nature Kit + tekstury 1K skryptem):**
+- Tekstury: `python tools/fetch_textures.py --set light` → `res/textures/sets/light/` (te same materiały i kolejność co domyślny, mapy 1K,
+  `resolution` 512, `fallback` „Grass”, 47 MB zamiast 182 MB); w aplikacji Materials → „Texture set” = `light`.
+- Modele: Kenney Nature Kit (CC0, https://kenney.nl/assets/nature-kit; link do zipa strona daje dopiero przez JavaScript, więc bez skryptu;
+  ten sam zip 2.1: https://opengameart.org/content/nature-kit). Rozpakować, w aplikacji Vegetation → „Add models” → „New set from folder…” →
+  folder `Models/GLTF format`, Set id `light`, odznaczyć wszystkie wiersze (329) i zaznaczyć oraz nazwać te (nazwy domyślne, więc biomy
+  rysują swoje role bez zastępców; skale dobrane do wysokości modeli domyślnych):
+
+  | Nazwa | Plik | Rodzaj | Skala |
+  |---|---|---|---|
+  | Fir | tree_pineTallA | tree | 11 |
+  | Fir sapling | tree_pineSmallA | shrub | 1.5 |
+  | Pine sapling | tree_pineSmallB | shrub | 1.4 |
+  | Deciduous tree | tree_oak | tree | 4 |
+  | Island tree | tree_palmTall | tree | 2.5 |
+  | Searsia | tree_plateau | tree | 2 |
+  | Quiver tree | cactus_tall | tree | 2 |
+  | Dead trunk | log_large | shrub | 1.5 |
+  | Shrub | plant_bushDetailed | shrub | 6 |
+  | Shrub 2 | plant_bushLarge | shrub | 4 |
+  | Fern | plant_flatTall | shrub | 2.5 |
+  | Rock | rock_smallA | rock | 0.8 |
+  | Stone | stone_smallA | rock | 1 |
+  | Boulder | rock_largeA | rock | 1.5 |
+
+  Zastępcy: tree „Deciduous tree”, shrub „Shrub”, rock „Rock”. Pliki Kenney (eksporter UniGLTF) mają scenę wskazującą węzeł z rodzicem
+  (`tmpParent`) — niezgodne z glTF, cgltf je odrzucał; `LoadGltf` przy `invalid_gltf` podstawia w scenie korzenie (`RepairSceneRoots`) i parsuje ponownie.
+- Pomiar (`ptg_veg_tools --vegetation-bench 1 30 - [--model-set light --texture-set light]`, ten sam układ 22 437 roślin, 1080p, GPU tej maszyny; mierzone na zestawie kontrolnym z tymi wierszami):
+
+  | | domyślne, siatki | domyślne, impostory | lekki, siatki | lekki, impostory |
+  |---|---|---|---|---|
+  | trójkąty | 45,7 M | 1,76 M | 0,81 M | 0,04 M |
+  | vegetation GPU | 11,40 ms | 1,76 ms | 0,65 ms | 0,81 ms |
+  | shadows GPU | 2,84 ms | 1,62 ms | 0,66 ms | 1,03 ms |
+  | ustalenie sceny | 5,0 s | | 2,1 s | |
+
+  Przy modelach low-poly impostory są droższe od siatek (wypełnianie quadów) — z lekkim zestawem warto wyłączyć „Impostors”.
+  Poziomy LOD modeli Kenney są równe (model ma mniej trójkątów niż progi), więc każdy jest trzymany 3 razy — pomijalne przy ~100 trójkątach.
 
 Stan wyjściowy (z analizy kodu):
 - Modele: biomy, presety, paleta roślin z pędzla w `.ptgmap`, eksport i importery wskazują model **po nazwie** (`PreparePlants`, `placedplants::ToPlaced`);

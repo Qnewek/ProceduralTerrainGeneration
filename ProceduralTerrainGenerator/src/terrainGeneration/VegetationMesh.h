@@ -67,6 +67,11 @@ namespace vegetation
 	//Material names treated as foliage when the material is not alpha-tested: leaf, leaves, twig, needle (any case)
 	bool IsFoliageName(const std::string& name);
 
+	//glTF files whose scene lists nodes that have a parent (UniGLTF / Kenney kits) break the rule that a scene lists root nodes,
+	//and cgltf refuses them; replaces scene nodes with their roots (each root once, in order) in bytes (.gltf text or .glb)
+	//@return false if the file has no such scene or cannot be read
+	bool RepairSceneRoots(std::vector<char>& bytes);
+
 	//Loads all triangle primitives of a glTF file (with its buffers), transformed by their nodes and merged per material.
 	//Every root node of the scene with its children is one variant, unless its footprint (XZ) overlaps another one's:
 	//then they are pieces of one model and stay together. Normals are computed where the file has none

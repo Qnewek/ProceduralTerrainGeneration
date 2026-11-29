@@ -196,17 +196,20 @@ namespace {
 	}
 
 	//Runs the frames of the infinite world with vegetation until everything in range is generated and placed, then measures
-	int Bench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation)
+	int Bench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation, const ToolSets& sets)
 	{
 		WorldConfig world;
 		world.width = world.height = mapSize;
 		GpuHeightGenerator gpu;
 		ChunkWorld chunks;
 		VegetationModels models;
-		if (!gpu.Initialize() || !chunks.Initialize() || !models.Initialize("res/vegetation")) {
+		TerrainMaterials materials;
+		if (!gpu.Initialize() || !chunks.Initialize() || !materials.Initialize("res/textures", sets.textures)
+			|| !models.Initialize("res/vegetation", sets.models)) {
 			std::cout << "[ERROR] Initialization failed" << std::endl;
 			return -1;
 		}
+		gpu.SetMaterials(static_cast<int>(materials.GetMaterials().size()), materials.Fallback());
 		while (models.LoadingCount() > 0 || models.IsBakingImpostors()) {
 			models.Update();
 			if (models.LoadingCount() > 0) {
@@ -250,11 +253,6 @@ namespace {
 		vegetation.SetDensity(density);
 		if (viewMetres > 0.0f) {
 			vegetation.SetTreeRange(viewMetres);
-		}
-		//Grass grows by the materials of the splat map; their textures are not needed for it
-		TerrainMaterials materials;
-		if (!materials.Initialize("res/textures/terrain_materials.json", "res/textures/terrain")) {
-			return -1;
 		}
 		GrassLayer grass;
 		WaterSurface water;
@@ -413,7 +411,7 @@ namespace {
 	}
 }
 
-int RunVegetationBench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation)
+int RunVegetationBench(float density, float eyeMetres, const std::string& screenshot, float viewMetres, float sunElevation, const ToolSets& sets)
 {
 	if (!glfwInit()) {
 		std::cout << "[ERROR] Failed to initialize GLFW" << std::endl;
@@ -437,7 +435,7 @@ int RunVegetationBench(float density, float eyeMetres, const std::string& screen
 	}
 	else {
 		//The GL objects go before the context does
-		result = Bench(density, eyeMetres, screenshot, viewMetres, sunElevation);
+		result = Bench(density, eyeMetres, screenshot, viewMetres, sunElevation, sets);
 	}
 	glfwDestroyWindow(window);
 	glfwTerminate();

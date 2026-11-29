@@ -85,6 +85,7 @@ add_library(ptg_config STATIC
 	${PTG_SRC}/terrainGeneration/FileIO.cpp
 	${PTG_SRC}/terrainGeneration/LandStats.cpp
 	${PTG_SRC}/terrainGeneration/ModelSets.cpp
+	${PTG_SRC}/terrainGeneration/MaterialSets.cpp
 	${PTG_SRC}/terrainGeneration/NestedSpline.cpp
 	${PTG_SRC}/terrainGeneration/Places.cpp
 	${PTG_SRC}/terrainGeneration/Preset.cpp
@@ -125,6 +126,7 @@ add_library(ptg_mesh STATIC
 	${PTG_SRC}/terrainGeneration/MeshFile.cpp
 	${PTG_SRC}/terrainGeneration/TerrainMesh.cpp
 	${PTG_SRC}/terrainGeneration/VegetationMesh.cpp
+	${PTG_SRC}/terrainGeneration/AssetImport.cpp
 )
 target_include_directories(ptg_mesh SYSTEM PRIVATE ${CGLTF_INCLUDE_DIRS})
 target_link_libraries(ptg_mesh PUBLIC ptg_config PRIVATE ptg_vendor nlohmann_json::nlohmann_json meshoptimizer::meshoptimizer)
@@ -222,6 +224,7 @@ if(PTG_BUILD_APP)
 		${PTG_SRC}/subSystems/TerrainGenApp.cpp
 		${PTG_SRC}/subSystems/TerrainGenerationSys.cpp
 		${PTG_SRC}/telemetry/FrameMetrics.cpp
+		${PTG_SRC}/ui/AssetImportPanel.cpp
 		${PTG_SRC}/ui/BiomeEditor.cpp
 		${PTG_SRC}/ui/BiomeSettingsPanel.cpp
 		${PTG_SRC}/ui/EditorCamera.cpp
@@ -257,7 +260,7 @@ if(PTG_BUILD_APP)
 		lodepng
 	)
 	if(WIN32)
-		target_link_libraries(ProceduralTerrainGenerator PRIVATE comdlg32)
+		target_link_libraries(ProceduralTerrainGenerator PRIVATE comdlg32 ole32 shell32 uuid)
 	endif()
 	ptg_own_target(ProceduralTerrainGenerator ${PTG_CORE_PCH} <nlohmann/json.hpp> <imgui.h>)
 
@@ -315,6 +318,8 @@ add_executable(ptg_tests
 	${PTG_DIR}/tests/MeshExportTests.cpp
 	${PTG_DIR}/tests/MeshFileTests.cpp
 	${PTG_DIR}/tests/ModelSetsTests.cpp
+	${PTG_DIR}/tests/MaterialSetsTests.cpp
+	${PTG_DIR}/tests/AssetImportTests.cpp
 	${PTG_DIR}/tests/NestedSplineTests.cpp
 	${PTG_DIR}/tests/PermutationTests.cpp
 	${PTG_DIR}/tests/PlacedPlantsTests.cpp
@@ -333,6 +338,8 @@ add_executable(ptg_tests
 	${PTG_DIR}/tests/TestMain.cpp
 )
 target_include_directories(ptg_tests PRIVATE ${PTG_SRC}/telemetry)
+# Files the tests read (tests/data), e.g. the light set.json pinned by tools/test_fetchers.py
+target_compile_definitions(ptg_tests PRIVATE PTG_TESTS_DIR="${PTG_DIR}/tests")
 # cgltf reads the exported .glb files back (its implementation is in ptg_mesh)
 target_include_directories(ptg_tests SYSTEM PRIVATE ${CGLTF_INCLUDE_DIRS})
 target_link_libraries(ptg_tests PRIVATE ptg_core ptg_platform doctest::doctest lodepng nlohmann_json::nlohmann_json TIFF::TIFF)

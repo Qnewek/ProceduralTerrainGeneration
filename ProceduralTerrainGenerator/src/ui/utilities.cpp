@@ -215,3 +215,23 @@ namespace utilities
 		return changed;
 	}
 }
+
+namespace utilities
+{
+	namespace {
+		int ResizeString(ImGuiInputTextCallbackData* data)
+		{
+			if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+				std::string* text = static_cast<std::string*>(data->UserData);
+				text->resize(static_cast<size_t>(data->BufTextLen));
+				data->Buf = text->data();
+			}
+			return 0;
+		}
+	}
+
+	bool InputString(const char* label, std::string& text)
+	{
+		return ImGui::InputText(label, text.data(), text.capacity() + 1, ImGuiInputTextFlags_CallbackResize, ResizeString, &text);
+	}
+}

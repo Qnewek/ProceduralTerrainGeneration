@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "AppServices.h"
+#include "AssetImportPanel.h"
 #include "FrameMetrics.h"
 #include "Renderer.h"
 #include "Camera.h"
@@ -89,6 +90,8 @@ private:
 	Renderer renderer;
 	Camera camera;
 	EditorCamera editorCamera;
+	//"Add models" / "Add materials" sections of the Vegetation and Materials tabs
+	AssetImportPanel assetImport;
 	//The sun
 	LightSource light;
 	std::unique_ptr<Sky> sky;

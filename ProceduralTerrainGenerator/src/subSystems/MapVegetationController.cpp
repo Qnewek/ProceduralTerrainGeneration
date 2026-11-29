@@ -145,6 +145,10 @@ void MapVegetationController::Update(const HeightField& map, double pixelMetresX
 	//Another model set: the layers drop the old instances themselves, both sets are placed again with the new models
 	if (models && models->ListVersion() != plantListVersion) {
 		plantListVersion = models->ListVersion();
+		const auto& list = models->GetModels();
+		brushModels.erase(std::remove_if(brushModels.begin(), brushModels.end(), [&](const std::string& name) {
+			return std::none_of(list.begin(), list.end(), [&](const VegetationModels::Model& m) { return m.name == name; });
+		}), brushModels.end());
 		OnDependenciesChanged();
 		placedUploadStale = true;
 	}

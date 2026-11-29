@@ -245,6 +245,8 @@ void TerrainGenApp::Start()
             ReloadShaders();
         }
         reloadKeyWasDown = reloadKeyDown;
+        services.Update();
+        assetImport.Update(*services.Vegetation(), *services.Materials());
         services.Vegetation()->Update();
 
         //The active mode installs finished background generation and starts the pending one; the others only finish what has to
@@ -376,8 +378,12 @@ void TerrainGenApp::ImGuiRender()
         { "Display", [this] { activeMode->ImGuiDisplay(); } },
         { "Camera", [this] { RenderPanels::CameraSettings(camera); editorCamera.ImGuiDraw(); } },
         { "Sun & sky", [this] { RenderPanels::LightSettings(light); } },
-        { "Materials", [this] { RenderPanels::MaterialSettings(*services.Materials()); } },
-        { "Vegetation", [this] { activeMode->ImGuiVegetation(); RenderPanels::VegetationModelList(*services.Vegetation(), light); } },
+        { "Materials", [this] { RenderPanels::MaterialSettings(*services.Materials()); assetImport.MaterialsImGui(*services.Materials()); } },
+        { "Vegetation", [this] {
+            activeMode->ImGuiVegetation();
+            RenderPanels::VegetationModelList(*services.Vegetation(), light);
+            assetImport.ModelsImGui(*services.Vegetation());
+        } },
     };
     if (activeMode->HasPresets()) {
         viewTabs.push_back({ "Presets", [this] { activeMode->ImGuiPresets(camera); } });
